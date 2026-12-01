@@ -1,0 +1,23 @@
+# /etc/systemd/system/walldeck.service on the Pi.
+# Install: see README.md, "Running on the Pi".
+[Unit]
+Description=walldeck wall TV dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=walldeck
+Group=walldeck
+ExecStart=/usr/local/bin/walldeck serve --config /etc/walldeck/walldeck.toml
+# Secrets for later phases (GitHub token, ingest token), mode 600.
+EnvironmentFile=-/etc/walldeck/env
+Restart=always
+RestartSec=3
+StateDirectory=walldeck
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

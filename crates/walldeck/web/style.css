@@ -1,0 +1,63 @@
+/* Designed at 1920×1080 for reading from 2 to 3 m. Calm grey; colour only on trouble. */
+:root {
+  --bg: #1c1b19;
+  --panel: #252421;
+  --tile: #2d2b28;
+  --line: #3a3834;
+  --text: #e8e4dc;
+  --muted: #a39e93;
+  --ok: #7fb685;
+  --warn: #e0a84a;
+  --down: #d9594c;
+  --down-fill: #5a2420;
+  --unknown: #8a857b;
+  font-family: "Inter", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
+  font-size: 24px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--text); display: flex; flex-direction: column; overflow: hidden; }
+
+.bar { display: flex; align-items: center; gap: 20px; padding: 20px 40px; border-bottom: 1px solid var(--line); }
+.headline { font-size: 48px; font-weight: 600; }
+.bar.warn .headline { color: var(--warn); }
+.bar.down .headline { color: var(--down); }
+.bar.ok .headline { color: var(--ok); }
+.spacer { flex: 1; }
+.meta { color: var(--muted); }
+.clock { font-size: 40px; font-variant-numeric: tabular-nums; }
+.badge { background: var(--warn); color: #1c1b19; padding: 4px 12px; border-radius: 6px; font-weight: 700; }
+.dot { width: 28px; height: 28px; border-radius: 50%; background: var(--unknown); flex: none; }
+.dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.down { background: var(--down); }
+
+.config-error { background: var(--down-fill); padding: 12px 40px; }
+
+main { flex: 1; padding: 32px 40px; overflow: hidden; }
+.panel { background: var(--panel); border-radius: 16px; padding: 24px 28px; height: 100%; position: relative; }
+.panel h2 { margin: 0 0 20px; font-size: 32px; font-weight: 600; color: var(--muted); }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 20px; }
+.tile { background: var(--tile); border-radius: 12px; padding: 20px 24px; border: 3px solid transparent; position: relative; }
+.tile.warn { border-color: var(--warn); }
+.tile.down { background: var(--down-fill); border-color: var(--down); }
+.tile .top { display: flex; align-items: center; gap: 14px; }
+.tile .name { font-size: 32px; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .word { font-weight: 700; }
+.tile.ok .word { color: var(--ok); }
+.tile.warn .word { color: var(--warn); }
+.tile.down .word { color: var(--down); }
+.tile.unknown .word { color: var(--unknown); }
+.tile .reason { margin-top: 10px; }
+.tile .stats { display: flex; gap: 28px; margin-top: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tile .stats b { color: var(--text); font-weight: 600; }
+.tile .age { margin-top: 10px; font-size: 24px; color: var(--muted); }
+.tile .age.stale { color: var(--warn); }
+
+/* stale data never looks healthy */
+.stale-hatch::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: repeating-linear-gradient(135deg, transparent 0 18px, rgba(138,133,123,.18) 18px 36px);
+}
+.disconnected .tiles { opacity: .5; }

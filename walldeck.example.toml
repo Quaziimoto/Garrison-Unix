@@ -1,0 +1,44 @@
+# walldeck config. Copy to ~/.config/walldeck/walldeck.toml (desk) or
+# /etc/walldeck/walldeck.toml (Pi). walldeck reloads it on save; a mistake
+# keeps the last good config running and shows the error on the wall.
+
+[server]
+# 127.0.0.1 keeps it on this machine. On the Pi use "0.0.0.0:8080" so the LAN can reach it.
+listen = "127.0.0.1:8080"
+
+[display]
+title = "Homelab"
+# Which panels show, in order: servers, errors, sports, github, news
+panels = ["servers", "errors", "sports", "github", "news"]
+
+[intervals]
+checks_seconds = 20      # ping / tcp / http
+metrics_seconds = 30     # CPU, memory, disk over ssh
+down_after = 3           # failed check rounds in a row before a host is "down"
+ssh_connect_timeout = 4
+command_timeout_seconds = 10
+
+[thresholds]
+disk_warn_pct = 85
+mem_warn_pct = 90
+cpu_warn_pct = 95
+
+# One [[host]] per machine. Tiles keep this order on the wall.
+# metrics: "ssh" (default; needs key login with BatchMode), "local" (this machine), or "none".
+
+[[host]]
+name = "pi-manager"
+metrics = "local"        # the Pi measuring itself
+
+[[host]]
+name = "cachyos-desk"
+address = "192.168.1.10"
+ssh_user = "you"
+tcp = [22]
+
+[[host]]
+name = "rhel-server"
+address = "192.168.1.20"
+ssh_user = "you"
+tcp = [22]
+# http = ["https://rhel-server.lan/"]

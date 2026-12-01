@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! walldeck's collectors and state, with no UI or HTTP code.
+pub mod checks;
+pub mod config;
+pub mod demo;
+pub mod hub;
+pub mod metrics;
+pub mod remote;
+pub mod state;

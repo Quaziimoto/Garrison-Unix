@@ -1,0 +1,30 @@
+@@stat
+cpu  1000 0 500 8000 500 0 0 0 0 0
+@@meminfo
+MemTotal:       16000000 kB
+MemFree:         2000000 kB
+MemAvailable:   10000000 kB
+SwapTotal:       8000000 kB
+SwapFree:        6000000 kB
+@@loadavg
+0.84 0.52 0.40 2/1234 5678
+@@uptime
+275000.12 1000000.00
+@@df
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/nvme0n1p3   500000000 200000000 300000000      40% /
+devtmpfs              4096         0      4096       0% /dev
+tmpfs              8000000      1000   7999000       1% /dev/shm
+tmpfs              3200000      2000   3198000       1% /run
+/dev/nvme0n1p3   500000000 200000000 300000000      40% /home
+/dev/nvme0n1p2     1000000    300000    700000      30% /boot
+/dev/fuse1          1000000    100000    900000      10% /var/tmp/flatpak-cache-X/app
+overlay           50000000  10000000  40000000      20% /var/lib/docker/overlay2/abc/merged
+@@nproc
+8
+@@mac
+b4:45:06:00:00:01
+@@os
+ID=debian
+ID_LIKE=""
+model=raspberrypi
