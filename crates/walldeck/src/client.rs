@@ -33,9 +33,7 @@ impl Client {
                 r.text().await.unwrap_or_default().trim()
             );
         }
-        // Group derives Serialize only; read it back loosely
-        let v: Vec<serde_json::Value> = r.json().await?;
-        Ok(v.into_iter().filter_map(group_from_json).collect())
+        Ok(r.json().await?)
     }
 
     pub async fn action(&self, id: i64, action: &str) -> anyhow::Result<()> {
@@ -54,34 +52,6 @@ impl Client {
         }
         Ok(())
     }
-}
-
-fn group_from_json(v: serde_json::Value) -> Option<Group> {
-    let s = |k: &str| v.get(k)?.as_str().map(str::to_string);
-    let n = |k: &str| v.get(k)?.as_u64();
-    Some(Group {
-        id: v.get("id")?.as_i64()?,
-        host: s("host")?,
-        source: s("source")?,
-        level: walldeck_core::errors::Level::parse(&s("level")?)?,
-        template: s("template")?,
-        message: s("message")?,
-        samples: v
-            .get("samples")?
-            .as_array()?
-            .iter()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect(),
-        count: n("count")?,
-        first_seen: n("first_seen")?,
-        last_seen: n("last_seen")?,
-        state: match s("state")?.as_str() {
-            "seen" => GroupState::Seen,
-            "muted" => GroupState::Muted,
-            _ => GroupState::New,
-        },
-        acked_at: n("acked_at"),
-    })
 }
 
 fn ago(secs: u64) -> String {
@@ -163,8 +133,8 @@ mod tests {
         assert!(line.contains("    7  new    error"), "{line}");
         assert!(line.contains("36     2m  rhel-server"), "{line}");
         assert!(line.ends_with("child exited"));
-        let back = group_from_json(serde_json::to_value(&g).unwrap()).unwrap();
-        assert_eq!(back, g);
+        let back: Group = serde_json::from_value(serde_json::to_value(&g).unwrap()).unwrap();
+        assert_eq!(back, g, "the CLI reads back exactly what the API sends");
         assert_eq!(table(&[]), "No error groups.\n");
     }
 }

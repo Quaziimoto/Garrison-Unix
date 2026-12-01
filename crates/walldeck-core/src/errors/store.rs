@@ -4,7 +4,7 @@
 use super::normalize::template;
 use super::{ErrorEvent, Level};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Sample lines kept per group.
@@ -15,7 +15,7 @@ pub const ACTIVE_FOR_SECS: u64 = 24 * 3600;
 /// so a crash loop you acknowledged doesn't keep returning.
 pub const QUIET_BEFORE_RENEW_SECS: u64 = 3600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GroupState {
     New,
@@ -40,7 +40,8 @@ impl GroupState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// Also read back by `walldeck errors`, so it round-trips through JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: i64,
     pub host: String,
