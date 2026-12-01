@@ -3,6 +3,7 @@
 pub mod checks;
 pub mod config;
 pub mod demo;
+pub mod errors;
 pub mod hub;
 pub mod metrics;
 pub mod remote;

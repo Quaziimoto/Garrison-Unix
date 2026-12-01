@@ -17,6 +17,8 @@ let state = null;
 let lastEventMs = 0;
 let skew = 0; // server clock minus ours, seconds
 let startedAt = null;
+let knownErrorIds = null; // ids shown last render; null until the first
+const pulsing = new Map(); // id -> time the pulse ends
 
 const $ = (id) => document.getElementById(id);
 const now = () => Date.now() / 1000 + skew;
@@ -67,7 +69,9 @@ function renderBanner() {
 
 function meterRow(box, m, spark) {
   const lvl = m.level === "warn" ? " meter-warn" : "";
-  box.append(el("span", `m-label${lvl}`, m.label));
+  // label, picture and value stay together when compact tiles wrap them onto lines
+  const pair = el("span", "m-pair");
+  pair.append(el("span", `m-label${lvl}`, m.label));
   if (spark && spark.length > 1) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
@@ -77,15 +81,16 @@ function meterRow(box, m, spark) {
     const p = document.createElementNS(ns, "path");
     p.setAttribute("d", WD.sparkPath(spark, 100, 30));
     svg.append(p);
-    box.append(svg);
+    pair.append(svg);
   } else {
     const bar = el("span", `m-bar${lvl}`);
     const fill = el("i");
     fill.style.width = `${Math.min(100, Math.max(0, m.pct)).toFixed(1)}%`;
     bar.append(fill);
-    box.append(bar);
+    pair.append(bar);
   }
-  box.append(el("span", `m-val${lvl}`, `${Math.round(m.pct)}%`));
+  pair.append(el("span", `m-val${lvl}`, `${Math.round(m.pct)}%`));
+  box.append(pair);
 }
 
 function serversPanel() {
@@ -94,9 +99,14 @@ function serversPanel() {
   const head = el("div", "panel-head");
   head.append(el("h2", null, "Servers"), el("span", "aside", `${state.hosts.length} hosts`));
   const tiles = el("div", "tiles");
-  const cols = WD.gridColumns(state.hosts.length);
+  const narrow = WD.layout(state.panels.filter((x) => WD.IMPLEMENTED.includes(x))).columns !== "1fr";
+  const cols = WD.gridColumns(state.hosts.length, narrow);
   tiles.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-  if (state.hosts.length > 9) tiles.classList.add("dense");
+  // three rows of tiles leave no room for bars: numbers on one line instead
+  const rows = Math.ceil(state.hosts.length / cols);
+  if (rows >= 3) tiles.classList.add("dense");
+  // four rows: drop the secondary lines; status, reason and stale/down info stay
+  if (rows >= 4) tiles.classList.add("tight");
   for (const h of state.hosts) {
     const m = WD.tileModel(h, state, now());
     const t = el("div", `tile ${m.status}${m.stale ? " stale" : ""}`);
@@ -118,7 +128,44 @@ function serversPanel() {
   return p;
 }
 
-const PANELS = { servers: serversPanel };
+function errorsPanel() {
+  const m = WD.errorsModel(state, now());
+  const p = el("section", `panel errors-panel${m.stale ? " stale" : ""}`);
+  p.style.gridArea = "errors";
+  const head = el("div", "panel-head");
+  head.append(el("h2", null, "Errors"), el("span", m.count ? "aside new" : "aside", m.count ? `${m.count} new` : ""));
+  p.append(head);
+
+  const t = Date.now();
+  for (const id of WD.freshIds(knownErrorIds, m.rows)) pulsing.set(id, t + 3000);
+  knownErrorIds = new Set(m.rows.map((r) => r.id));
+
+  const list = el("div", "err-list");
+  if (!m.rows.length) {
+    const calm = el("div", "err-calm");
+    calm.innerHTML = icon("ok");
+    calm.append(el("span", null, "No new errors"));
+    list.append(calm);
+  }
+  for (const r of m.rows) {
+    const pulse = (pulsing.get(r.id) || 0) > t;
+    const row = el("div", `err-row ${r.level}${pulse ? " pulse" : ""}`);
+    const ic = el("span", "err-icon");
+    ic.innerHTML = icon(r.level === "warning" ? "warn" : "down");
+    const body = el("div", "err-body");
+    const top = el("div", "err-top");
+    top.append(el("span", "err-where", r.where));
+    if (r.count) top.append(el("span", "err-count", r.count));
+    body.append(top, el("div", "err-msg", r.message), el("div", "err-when", r.when));
+    row.append(ic, body);
+    list.append(row);
+  }
+  if (m.more) list.append(el("div", "err-more", `+${m.more} more · walldeck errors or /admin`));
+  p.append(list, el("div", `err-foot${m.footer.warn ? " warn" : ""}`, m.footer.text));
+  return p;
+}
+
+const PANELS = { servers: serversPanel, errors: errorsPanel };
 
 function renderGrid() {
   const grid = $("grid");

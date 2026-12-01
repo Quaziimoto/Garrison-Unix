@@ -9,9 +9,28 @@ async fn start(web_dir: Option<std::path::PathBuf>) -> String {
     let sc = demo::Scenario::Mixed;
     let hub = Hub::new(demo::config(Config::default(), sc), true);
     demo::tick(&hub, sc, 0.0);
+    serve(hub, web_dir, None).await
+}
+
+async fn serve(
+    hub: std::sync::Arc<Hub>,
+    web_dir: Option<std::path::PathBuf>,
+    token: Option<String>,
+) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, router(App { hub, web_dir })).await });
+    tokio::spawn(async move {
+        axum::serve(
+            l,
+            router(App {
+                hub,
+                web_dir,
+                token,
+            })
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
     format!("http://{addr}")
 }
 
@@ -90,4 +109,188 @@ async fn page_built_in_and_from_disk() {
         .await
         .unwrap();
     assert_eq!(body, "edited on disk");
+}
+
+fn with_checkin() -> std::sync::Arc<Hub> {
+    let cfg: Config = toml::from_str(
+        "[errors]\njournals = []\n[[checkin]]\nname = \"nightly-backup\"\nevery_hours = 24\nhost = \"nas\"\n",
+    )
+    .unwrap();
+    Hub::new(cfg, false)
+}
+
+async fn state(base: &str) -> serde_json::Value {
+    reqwest::get(format!("{base}/api/state"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ingest_groups_and_ack_removes_from_wall() {
+    let base = serve(with_checkin(), None, None).await;
+    let c = reqwest::Client::new();
+    for n in [1, 2, 3] {
+        let r = c
+            .post(format!("{base}/api/ingest"))
+            .json(&serde_json::json!({"host": "rhel", "source": "backup.sh", "message": format!("rsync exit {n}")}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 202);
+    }
+    let v = state(&base).await;
+    assert_eq!(v["errors"]["active_count"], 1);
+    let g = &v["errors"]["active"][0];
+    assert_eq!(g["count"], 3);
+    assert_eq!(g["template"], "rsync exit #");
+    assert_eq!(g["level"], "error");
+    let id = g["id"].as_i64().unwrap();
+
+    let r = c
+        .post(format!("{base}/api/errors/{id}/ack"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(state(&base).await["errors"]["active_count"], 0);
+    let all: serde_json::Value = reqwest::get(format!("{base}/api/errors?all=true"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(all[0]["state"], "seen");
+    assert_eq!(
+        c.post(format!("{base}/api/errors/999/ack"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        c.post(format!("{base}/api/errors/{id}/explode"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+}
+
+#[tokio::test]
+async fn ingest_rejects_bad_bodies() {
+    let base = serve(with_checkin(), None, None).await;
+    let c = reqwest::Client::new();
+    let post = |body: serde_json::Value| c.post(format!("{base}/api/ingest")).json(&body).send();
+    assert_eq!(
+        post(serde_json::json!({"host": "a"}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        post(serde_json::json!({"host": "a", "source": "b", "message": "  "}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        post(serde_json::json!({"host": "a", "source": "b", "message": "m", "level": "meh"}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        post(serde_json::json!({"host": "a", "source": "b", "message": "m", "level": "critical"}))
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+}
+
+#[tokio::test]
+async fn checkin_ok_fail_and_unknown() {
+    let base = serve(with_checkin(), None, None).await;
+    let c = reqwest::Client::new();
+    let r = c
+        .post(format!("{base}/api/checkin/nightly-backup"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(state(&base).await["errors"]["active_count"], 0);
+    let r = c
+        .post(format!("{base}/api/checkin/nightly-backup?status=fail"))
+        .body("disk full")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v = state(&base).await;
+    assert_eq!(
+        v["errors"]["active"][0]["message"],
+        "nightly-backup failed: disk full"
+    );
+    assert_eq!(v["errors"]["active"][0]["host"], "nas");
+    let r = c
+        .post(format!("{base}/api/checkin/nightly-bakup"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert!(r.text().await.unwrap().contains("nightly-bakup"));
+}
+
+#[tokio::test]
+async fn token_is_required_when_set() {
+    let base = serve(with_checkin(), None, Some("s3cret".into())).await;
+    let c = reqwest::Client::new();
+    let url = format!("{base}/api/checkin/nightly-backup");
+    assert_eq!(c.post(&url).send().await.unwrap().status(), 401);
+    assert_eq!(
+        c.post(&url)
+            .bearer_auth("wrong")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        c.post(&url)
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    // reading stays open
+    assert_eq!(
+        reqwest::get(format!("{base}/api/errors"))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+}
+
+#[tokio::test]
+async fn admin_page_is_served() {
+    let base = serve(with_checkin(), None, None).await;
+    let body = reqwest::get(format!("{base}/admin"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("<title>walldeck errors</title>"));
 }

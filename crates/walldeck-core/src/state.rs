@@ -168,6 +168,9 @@ impl HostState {
     }
 }
 
+/// A running journal follower reports in this often, so a dead one shows as stale.
+pub const JOURNAL_HEARTBEAT_SECS: u64 = 30;
+
 /// How many readings a sparkline keeps (15 min at the default 30 s).
 pub const HISTORY_LEN: usize = 30;
 
@@ -242,6 +245,15 @@ pub struct State {
     pub thresholds: Thresholds,
     /// A host is down after this many failed rounds; the page shows "n of N failed".
     pub down_after: u32,
+    pub errors: ErrorsView,
+}
+
+/// The error groups the wall shows: new ones that repeated in the last 24 h.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct ErrorsView {
+    pub active: Vec<crate::errors::store::Group>,
+    /// All active groups, which can be more than `active` holds.
+    pub active_count: u64,
 }
 
 impl State {
@@ -260,6 +272,7 @@ impl State {
             config_error: None,
             thresholds: cfg.thresholds.clone(),
             down_after: cfg.intervals.down_after,
+            errors: ErrorsView::default(),
         };
         s.apply_config(cfg);
         s
@@ -295,6 +308,14 @@ impl State {
             if h.metrics != crate::config::MetricsVia::None {
                 add(format!("metrics:{}", h.name), cfg.intervals.metrics_seconds);
             }
+        }
+        for j in &cfg.errors.journals {
+            let key = format!("errors:{j}");
+            let s = old_sources
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| SourceHealth::new(JOURNAL_HEARTBEAT_SECS));
+            self.sources.insert(key, s);
         }
         self.title = cfg.display.title.clone();
         self.panels = cfg.display.panels.clone();

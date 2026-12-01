@@ -28,3 +28,17 @@ tcp = [9]
 name = "nowhere"         # goes down after 3 rounds (TEST-NET address, never answers)
 address = "192.0.2.1"
 metrics = "none"
+
+# Follows this machine's journal: `logger -p err "test"` shows on the wall in a second.
+# (Reading the system journal needs the wheel or systemd-journal group.)
+[errors]
+journals = ["local"]
+db = "walldeck-dev-errors.db"   # next to where you run it
+
+# Goes late after 3 + 1 minutes. Check in to reset it:
+#   curl -X POST http://127.0.0.1:8080/api/checkin/dev-job
+#   curl -X POST 'http://127.0.0.1:8080/api/checkin/dev-job?status=fail' --data 'it broke'
+[[checkin]]
+name = "dev-job"
+every_hours = 0.05
+grace_minutes = 1

@@ -4,7 +4,7 @@ The homelab's wall TV: server health, errors from every machine, GitHub, sports 
 news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
 a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
 
-Status: phase 3, the TV page for servers. Errors, sports, GitHub and news come next.
+Status: phase 4, servers and errors from every machine. Sports, GitHub and news come next.
 
 ## Try it on your own machine
 
@@ -33,6 +33,31 @@ cargo test                                  # Rust: config, checks, state rules,
 node --test crates/walldeck/web/*.test.js   # page logic: summaries, tiles, layout
 ```
 
+## Errors
+
+walldeck follows journals with `journalctl` and keeps priority err or worse plus failed
+units, grouped by host, source and message (numbers, ids, times and addresses ignored),
+so a crash loop is one line with a count. Groups live in SQLite for 30 days.
+
+- **On your own machine** with `walldeck.dev.toml`: `logger -p err "test"` shows up on
+  the wall within a second; `dev-job` shows a missed check-in after 4 minutes.
+- **On the Pi**: `sudo sh deploy/pi-journal-remote.sh`, set `journals = ["local", "remote"]`,
+  then on each CachyOS / RHEL machine `sudo sh deploy/send-errors.sh <pi name or IP>`.
+- **Scripts and cron jobs**: `deploy/walldeck-run <name> -- <command>` reports failures
+  (and checks in on success when a `[[checkin]]` has that name).
+
+A new group stays on the wall until acknowledged, or until 24 h pass without a repeat.
+Acknowledged groups come back only if they repeat after an hour of quiet; muted groups
+never show. Browse and acknowledge at `/admin`, or:
+
+```sh
+walldeck errors [--all] [--url http://pi-manager:8080]
+walldeck ack <id>     walldeck mute <id>     walldeck unmute <id>
+```
+
+Writes (ingest, check-ins, ack) need `Authorization: Bearer $WALLDECK_TOKEN` when
+`WALLDECK_TOKEN` is set on the server; with no token, only the same machine may write.
+
 ## Commands
 
 | Command | Does |
@@ -40,6 +65,7 @@ node --test crates/walldeck/web/*.test.js   # page logic: summaries, tiles, layo
 | `walldeck serve [--demo [calm\|mixed\|many]] [--listen ADDR] [--web-dir DIR]` | Run collectors and serve the page and API |
 | `walldeck check-config` | Check the config and list mistakes |
 | `walldeck init [--force]` | Write the example config |
+| `walldeck errors [--all]`, `ack`, `mute`, `unmute <id>` | Browse and handle error groups |
 
 Config: `--config`, then `$WALLDECK_CONFIG`, then `~/.config/walldeck/walldeck.toml`.
 See `walldeck.example.toml` for every option.
@@ -52,6 +78,11 @@ See `walldeck.example.toml` for every option.
 | `GET /api/events` | Server-Sent Events: `state` on connect and after every change, `ping` every 10 s |
 | `GET /tv/` | The TV page |
 | `GET /healthz` | `ok` |
+| `GET /api/errors[?all=true]` | Error groups, newest first |
+| `POST /api/errors/<id>/ack\|mute\|unmute` | Handle a group (token) |
+| `POST /api/ingest` | `{host, source, message, level?}` from scripts (token) |
+| `POST /api/checkin/<job>[?status=fail]` | A job reporting in; body = failure message (token) |
+| `GET /admin` | Desk page to browse and acknowledge errors |
 
 ## Metrics over SSH
 

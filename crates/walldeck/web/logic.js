@@ -5,7 +5,10 @@
   const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "CHECKING" };
 
   /** Panels the page knows how to draw; later phases add to this. */
-  const IMPLEMENTED = ["servers"];
+  const IMPLEMENTED = ["servers", "errors"];
+
+  /** Error rows that fit the panel; the rest are counted as "+N more". */
+  const MAX_ERROR_ROWS = 6;
 
   /** The page treats walldeck as gone after this long without any event (pings come every 10 s). */
   const OFFLINE_AFTER_MS = 25000;
@@ -66,18 +69,26 @@
     const down = hosts.filter((h) => h.status === "down").length;
     const warn = hosts.filter((h) => h.status === "warn").length;
     const stale = hosts.filter((h) => isStale(state.sources[`checks:${h.name}`], now)).length;
+    const errs = (state.errors && state.errors.active_count) || 0;
     const parts = [];
     if (down) parts.push(`${down} down`);
     if (warn) parts.push(plural(warn, "warning"));
     if (stale) parts.push(`${stale} stale`);
+    if (errs) parts.push(`${errs} new error${errs === 1 ? "" : "s"}`);
     if (down) return { level: "down", text: parts.join(" · ") };
-    if (warn || stale) return { level: "warn", text: parts.join(" · ") };
+    if (warn || stale || errs) return { level: "warn", text: parts.join(" · ") };
     if (hosts.every((h) => h.status === "unknown")) return { level: "unknown", text: "Checking…" };
     return { level: "ok", text: "All systems normal" };
   }
 
   /** Columns for n server tiles, so they fill the panel without scrolling. */
-  function gridColumns(n) {
+  function gridColumns(n, narrow) {
+    if (narrow) {
+      if (n <= 1) return 1;
+      if (n <= 6) return 2;
+      if (n <= 12) return 3;
+      return 4;
+    }
     if (n <= 1) return 1;
     if (n <= 4) return 2;
     if (n <= 9) return 3;
@@ -198,6 +209,37 @@
       }));
   }
 
+  /** The errors panel: rows to draw, how many more there are, and journal health. */
+  function errorsModel(state, now) {
+    const view = state.errors || { active: [], active_count: 0 };
+    const rows = view.active.slice(0, MAX_ERROR_ROWS).map((g) => ({
+      id: g.id,
+      level: g.level,
+      where: `${g.host} · ${g.source.replace(/^checkin:/, "check-in ")}`,
+      message: g.message,
+      count: g.count > 1 ? `×${g.count}` : "",
+      when: g.count > 1 ? `${fmtAgo(now - g.last_seen)}, first ${fmtAgo(now - g.first_seen)}` : fmtAgo(now - g.last_seen),
+    }));
+    const more = Math.max(0, view.active_count - rows.length);
+    const journals = Object.entries(state.sources)
+      .filter(([k]) => k.startsWith("errors:"))
+      .map(([k, src]) => ({ name: k.slice(7), stale: isStale(src, now), error: src.last_error, last_ok: src.last_ok }));
+    const broken = journals.filter((j) => j.stale);
+    let footer;
+    if (!journals.length) footer = { warn: false, text: "Journal reading off · ingest and check-ins only" };
+    else if (broken.length) {
+      const j = broken[0];
+      footer = { warn: true, text: `${j.name} journal: ${j.error || (j.last_ok ? `no data since ${fmtClock(j.last_ok)}` : "not started")}` };
+    } else footer = { warn: false, text: `Watching ${journals.map((j) => j.name).join(" and ")} journal${journals.length > 1 ? "s" : ""}` };
+    return { rows, more, count: view.active_count, footer, stale: journals.length > 0 && broken.length === journals.length };
+  }
+
+  /** Ids that weren't there last time: these pulse once. Nothing pulses on the first load. */
+  function freshIds(prevIds, rows) {
+    if (prevIds === null) return new Set();
+    return new Set(rows.map((r) => r.id).filter((id) => !prevIds.has(id)));
+  }
+
   /** SVG path for a sparkline in a w×h box, 0 to 100 %. */
   function sparkPath(values, w, h) {
     if (!values || values.length < 2) return "";
@@ -213,7 +255,7 @@
   const api = {
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, isStale, summary,
-    gridColumns, layout, tileModel, banner, sparkPath,
+    gridColumns, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WD = api;

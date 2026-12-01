@@ -79,6 +79,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .tile.down .t-note { color: var(--text); }
 .t-meters { flex: 1; min-height: 0; display: grid; grid-template-columns: auto 1fr auto; align-items: center;
   align-content: center; gap: 12px 18px; font-size: 28px; }
+.m-pair { display: contents; }
 .m-label { color: var(--muted); }
 .m-bar { height: 16px; background: var(--track); border-radius: 7px; overflow: hidden; }
 .m-bar i { display: block; height: 100%; background: var(--bar); border-radius: 7px; }
@@ -104,12 +105,46 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .tiles.dense .tile { padding: 14px 18px; gap: 6px; }
 .tiles.dense .t-name { font-size: 28px; }
 .tiles.dense .t-head svg { width: 28px; height: 28px; }
-.tiles.dense .t-meters { grid-template-columns: repeat(3, auto auto); justify-content: start; gap: 4px 10px; font-size: 24px; flex: 0 0 auto; }
+.tiles.dense .t-meters { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0; font-size: 24px; flex: 0 0 auto; }
 .tiles.dense .m-bar, .tiles.dense .m-spark { display: none; }
-.tiles.dense .m-val { min-width: 0; text-align: left; margin-right: 14px; }
+.tiles.dense .m-pair { display: inline-flex; align-items: baseline; white-space: nowrap; }
+.tiles.dense .m-label { margin-right: 7px; }
+.tiles.dense .m-val { min-width: 0; text-align: left; margin-right: 20px; }
+.tiles.tight .tile { gap: 4px; padding: 12px 16px; }
+.tiles.tight .tile:not(.stale):not(.down) .t-foot, .tiles.tight .t-note { display: none; }
+.tiles.tight .tile.down .t-foot { display: none; }
+.tiles.tight .t-reason { font-size: 24px; }
+.tiles.tight .tile.warn .t-meters { display: none; }
+.tiles.tight .tile.down .t-reason { font-size: 26px; }
 .tiles.dense .tile.down .t-reason { font-size: 28px; }
 
 .foot { display: flex; justify-content: space-between; color: var(--faint); padding: 14px 0 18px; }
+
+/* errors panel */
+.panel-head .aside.new { color: var(--warn); font-weight: 600; }
+.err-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.err-row { display: flex; gap: 14px; background: var(--tile); border-radius: 12px; padding: 14px 18px; border-left: 6px solid var(--down-line); }
+.err-row.warning { border-left-color: var(--warn); }
+.err-row.critical { background: var(--down-fill); }
+.err-icon svg { width: 30px; height: 30px; display: block; margin-top: 2px; }
+.err-row .err-icon { color: var(--down); }
+.err-row.warning .err-icon { color: var(--warn); }
+.err-body { min-width: 0; flex: 1; }
+.err-top { display: flex; gap: 12px; align-items: baseline; }
+.err-where { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.err-count { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--warn); }
+.err-msg { color: var(--text); opacity: .9; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.err-when { color: var(--faint); }
+.err-more { color: var(--muted); padding: 2px 4px; }
+.err-calm { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--muted); font-size: 32px; }
+.err-calm svg { width: 64px; height: 64px; color: var(--ok); opacity: .7; }
+.err-foot { color: var(--faint); margin-top: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.err-foot.warn { color: var(--warn); }
+.panel.stale::after { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+  background: repeating-linear-gradient(135deg, transparent 0 22px, rgba(150,144,132,.13) 22px 44px); }
+/* a new error group pulses once, then stays still */
+@keyframes pulse-once { 0% { box-shadow: 0 0 0 0 rgba(224,103,90,.9); } 100% { box-shadow: 0 0 0 28px rgba(224,103,90,0); } }
+.err-row.pulse { animation: pulse-once 1.4s ease-out 2; }
 
 /* walldeck unreachable */
 .offline { position: fixed; inset: 0; background: rgba(27,26,24,.55); display: flex; align-items: center; justify-content: center; }

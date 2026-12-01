@@ -42,3 +42,21 @@ address = "192.168.1.20"
 ssh_user = "you"
 tcp = [22]
 # http = ["https://rhel-server.lan/"]
+
+# Errors from every machine. "local" follows this machine's journal; "remote" follows
+# what other machines upload (deploy/pi-journal-remote.sh on the Pi, then
+# deploy/send-errors.sh on each sender). Kept: priority err or worse, plus failed units.
+[errors]
+journals = ["local"]                  # on the Pi: ["local", "remote"]
+remote_dir = "/var/log/journal/remote"
+retention_days = 30
+# db = "/var/lib/walldeck/errors.db"  # default: systemd StateDirectory, else ~/.local/share/walldeck
+
+# Jobs that must report in on time. The job calls
+#   curl -fsS -X POST -H "Authorization: Bearer $WALLDECK_TOKEN" http://pi-manager:8080/api/checkin/nightly-backup
+# (or use deploy/walldeck-run). Late by more than every_hours + grace_minutes = an error.
+# [[checkin]]
+# name = "nightly-backup"
+# every_hours = 24
+# grace_minutes = 120
+# host = "backup-nas"

@@ -42,6 +42,75 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// List error groups: the ones on the wall, or with --all everything stored.
+    Errors {
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Acknowledge an error group: it leaves the wall.
+    Ack {
+        id: i64,
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Never show an error group again (it is still counted).
+    Mute {
+        id: i64,
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Show a muted group again.
+    Unmute {
+        id: i64,
+        #[command(flatten)]
+        remote: Remote,
+    },
+}
+
+#[derive(clap::Args)]
+struct Remote {
+    /// walldeck to talk to [default: $WALLDECK_URL, then http://127.0.0.1:8080]
+    #[arg(long)]
+    url: Option<String>,
+    /// Token for writes [default: $WALLDECK_TOKEN]
+    #[arg(long)]
+    token: Option<String>,
+}
+
+impl Remote {
+    fn client(self) -> walldeck::client::Client {
+        let url = self
+            .url
+            .or_else(|| std::env::var("WALLDECK_URL").ok())
+            .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+        let token = self.token.or_else(|| std::env::var("WALLDECK_TOKEN").ok());
+        walldeck::client::Client::new(url, token)
+    }
+}
+
+/// Where the error database lives: config, then systemd's StateDirectory, then ~/.local/share.
+fn db_path(cfg: &Config) -> PathBuf {
+    if let Some(p) = &cfg.errors.db {
+        return p.clone();
+    }
+    if let Some(d) = std::env::var_os("STATE_DIRECTORY") {
+        // systemd may pass several, colon-separated
+        let first = d
+            .to_string_lossy()
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        if !first.is_empty() {
+            return PathBuf::from(first).join("errors.db");
+        }
+    }
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("walldeck")
+        .join("errors.db")
 }
 
 #[tokio::main]
@@ -80,6 +149,14 @@ async fn main() -> anyhow::Result<()> {
             println!("wrote {}", path.display());
             Ok(())
         }
+        Cmd::Errors { all, remote } => {
+            let groups = remote.client().groups(all).await?;
+            print!("{}", walldeck::client::table(&groups));
+            Ok(())
+        }
+        Cmd::Ack { id, remote } => remote.client().action(id, "ack").await,
+        Cmd::Mute { id, remote } => remote.client().action(id, "mute").await,
+        Cmd::Unmute { id, remote } => remote.client().action(id, "unmute").await,
         Cmd::Serve {
             demo: scenario,
             listen,
@@ -91,7 +168,21 @@ async fn main() -> anyhow::Result<()> {
                 Some(sc) => demo::config(cfg, sc),
                 None => cfg,
             };
-            let hub = hub::Hub::new(cfg, scenario.is_some());
+            let hub = if scenario.is_some() {
+                hub::Hub::new(cfg, true)
+            } else {
+                let db = db_path(&cfg);
+                tracing::info!("error store {}", db.display());
+                let store = walldeck_core::errors::store::Store::open(&db)
+                    .with_context(|| format!("can't open {}", db.display()))?;
+                hub::Hub::with_store(cfg, false, store)
+            };
+            let token = std::env::var("WALLDECK_TOKEN")
+                .ok()
+                .filter(|t| !t.is_empty());
+            if token.is_none() {
+                tracing::info!("WALLDECK_TOKEN not set: writes accepted from this machine only");
+            }
             if let Some(sc) = scenario {
                 tracing::info!("demo data: {sc:?}");
                 tokio::spawn(demo::run(hub.clone(), sc));
@@ -103,11 +194,19 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .with_context(|| format!("can't listen on {listen}"))?;
             tracing::info!("serving http://{listen}/tv/");
-            axum::serve(listener, router(App { hub, web_dir }))
-                .with_graceful_shutdown(async {
-                    let _ = tokio::signal::ctrl_c().await;
+            axum::serve(
+                listener,
+                router(App {
+                    hub,
+                    web_dir,
+                    token,
                 })
-                .await?;
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
             Ok(())
         }
     }

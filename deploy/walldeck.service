@@ -9,8 +9,11 @@ After=network-online.target
 User=walldeck
 Group=walldeck
 ExecStart=/usr/local/bin/walldeck serve --config /etc/walldeck/walldeck.toml
-# Secrets for later phases (GitHub token, ingest token), mode 600.
+# Secrets, mode 600: WALLDECK_TOKEN=<long random string> (needed for ingest, check-ins and
+# ack from other machines), later the GitHub token.
 EnvironmentFile=-/etc/walldeck/env
+# errors.db lives in /var/lib/walldeck (STATE_DIRECTORY). Reading journals needs the
+# walldeck user in systemd-journal (and systemd-journal-remote): deploy/pi-journal-remote.sh adds them.
 Restart=always
 RestartSec=3
 StateDirectory=walldeck

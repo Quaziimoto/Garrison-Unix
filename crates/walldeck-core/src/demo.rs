@@ -2,6 +2,7 @@
 //! `--demo`: made-up hosts with moving numbers, so the TV page can be worked on with no servers.
 use crate::checks::CheckResult;
 use crate::config::{Config, Host, MetricsVia};
+use crate::errors::{ErrorEvent, Level};
 use crate::hub::Hub;
 use crate::state::{DiskUse, HostMetrics, now_unix, push_capped};
 use std::sync::Arc;
@@ -88,9 +89,94 @@ fn wave(t: f64, period: f64, lo: f32, hi: f32) -> f32 {
     lo + (hi - lo) * x
 }
 
+fn err(host: &str, source: &str, level: Level, message: &str, at: u64) -> ErrorEvent {
+    ErrorEvent {
+        host: host.into(),
+        source: source.into(),
+        level,
+        message: message.into(),
+        at,
+    }
+}
+
+/// Errors as they'd look after a rough morning: a crash loop, an OOM kill, a missed
+/// backup and a failed unit.
+fn seed_errors(hub: &Hub, sc: Scenario, now: u64) {
+    let (web, nas, desk) = match sc {
+        Scenario::Many => ("server-05", "server-09", "server-02"),
+        _ => ("rhel-server", "backup-nas", "cachyos-desk"),
+    };
+    let m = |min: u64| now.saturating_sub(min * 60);
+    for i in 0..36u64 {
+        hub.store()
+            .record(&err(
+                web,
+                "php-fpm.service",
+                Level::Error,
+                &format!(
+                    "[pool www] child {} exited on signal 11 (SIGSEGV) after {}.{} seconds",
+                    4100 + i,
+                    i % 9,
+                    i % 7
+                ),
+                m(40 - i),
+            ))
+            .ok();
+    }
+    hub.store()
+        .record(&err(
+            nas,
+            "checkin:nightly-backup",
+            Level::Error,
+            "nightly-backup missed its check-in (expected every day)",
+            m(130),
+        ))
+        .ok();
+    for i in 0..2 {
+        hub.store()
+            .record(&err(
+                desk,
+                "backup.service",
+                Level::Warning,
+                "backup.service: Failed with result 'exit-code'.",
+                m(12 + i),
+            ))
+            .ok();
+    }
+    hub.store()
+        .record(&err(
+            web,
+            "kernel",
+            Level::Critical,
+            "Out of memory: Killed process 48211 (java) total-vm:8123456kB, anon-rss:6022112kB",
+            m(3),
+        ))
+        .ok();
+    hub.refresh_errors();
+}
+
 /// One demo tick at `t` seconds since start.
 pub fn tick(hub: &Hub, sc: Scenario, t: f64) {
     let now = now_unix();
+    if sc != Scenario::Calm {
+        if hub.groups(true, 1).is_empty() {
+            seed_errors(hub, sc, now);
+        } else if (t as u64) % 20 < 2 {
+            // the crash loop keeps going
+            let web = if sc == Scenario::Many {
+                "server-05"
+            } else {
+                "rhel-server"
+            };
+            hub.record_error(&err(
+                web,
+                "php-fpm.service",
+                Level::Error,
+                "[pool www] child 5123 exited on signal 11 (SIGSEGV) after 2.1 seconds",
+                now,
+            ));
+        }
+    }
     hub.update(|s| {
         for (i, h) in s.hosts.iter_mut().enumerate() {
             let r = role(sc, &h.name);
@@ -194,6 +280,15 @@ mod tests {
             Some("SSH key not accepted")
         );
         assert!(s.demo);
+        assert_eq!(s.errors.active_count, 4);
+        assert_eq!(s.errors.active[0].source, "kernel", "newest first");
+        let crash = s
+            .errors
+            .active
+            .iter()
+            .find(|g| g.source == "php-fpm.service")
+            .unwrap();
+        assert!(crash.count >= 36, "the crash loop is one group");
     }
 
     #[test]
@@ -201,6 +296,7 @@ mod tests {
         let s = run_once(Scenario::Calm);
         assert!(s.hosts.iter().all(|h| h.status == Status::Ok));
         assert_eq!(s.overall, Status::Ok);
+        assert_eq!(s.errors.active_count, 0);
         assert_eq!(s.hosts[0].cpu_history.len(), 2);
     }
 

@@ -14,6 +14,53 @@ pub struct Config {
     pub thresholds: Thresholds,
     #[serde(rename = "host")]
     pub hosts: Vec<Host>,
+    pub errors: Errors,
+    #[serde(rename = "checkin")]
+    pub checkins: Vec<Checkin>,
+}
+
+pub const JOURNALS: &[&str] = &["local", "remote"];
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Errors {
+    /// Journals to follow: "local" (this machine) and/or "remote" (what other machines
+    /// upload to systemd-journal-remote). Empty turns journal reading off.
+    pub journals: Vec<String>,
+    pub remote_dir: String,
+    pub retention_days: u64,
+    /// SQLite file. Default: $STATE_DIRECTORY/errors.db under systemd,
+    /// else ~/.local/share/walldeck/errors.db.
+    pub db: Option<PathBuf>,
+}
+
+impl Default for Errors {
+    fn default() -> Self {
+        Errors {
+            journals: vec!["local".into()],
+            remote_dir: "/var/log/journal/remote".into(),
+            retention_days: 30,
+            db: None,
+        }
+    }
+}
+
+/// A job that must report in on time, e.g. a nightly backup.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkin {
+    /// Used in the URL: POST /api/checkin/<name>.
+    pub name: String,
+    pub every_hours: f64,
+    #[serde(default = "sixty")]
+    pub grace_minutes: u64,
+    /// Which machine the job runs on, for the wall. Default "walldeck".
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+fn sixty() -> u64 {
+    60
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -202,6 +249,34 @@ impl Config {
                 }
             }
         }
+        for j in &self.errors.journals {
+            if !JOURNALS.contains(&j.as_str()) {
+                out.push(format!(
+                    "errors.journals: unknown journal \"{j}\" (expected local or remote)"
+                ));
+            }
+        }
+        let mut names = std::collections::HashSet::new();
+        for c in &self.checkins {
+            let ok_name = !c.name.is_empty()
+                && c.name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'));
+            if !ok_name {
+                out.push(format!(
+                    "checkin \"{}\": names may use only letters, digits, - _ and .",
+                    c.name
+                ));
+            } else if !names.insert(c.name.as_str()) {
+                out.push(format!("checkin \"{}\" is listed twice", c.name));
+            }
+            if c.every_hours <= 0.0 || !c.every_hours.is_finite() {
+                out.push(format!(
+                    "checkin \"{}\": every_hours must be above 0",
+                    c.name
+                ));
+            }
+        }
         if self.intervals.checks_seconds == 0 || self.intervals.metrics_seconds == 0 {
             out.push("intervals must be at least 1 second".into());
         }
@@ -302,6 +377,24 @@ mod tests {
         let i = Intervals::default();
         let check_timeout = 5;
         assert!(i.checks_seconds * u64::from(i.down_after) + check_timeout <= 90);
+    }
+
+    #[test]
+    fn errors_and_checkins() {
+        let c = parse(
+            "[errors]\njournals = [\"local\", \"remote\"]\n[[checkin]]\nname = \"nightly-backup\"\nevery_hours = 24\nhost = \"nas\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.errors.journals, vec!["local", "remote"]);
+        assert_eq!(c.errors.retention_days, 30);
+        assert_eq!(c.checkins[0].grace_minutes, 60);
+        let e = parse(
+            "[errors]\njournals = [\"cloud\"]\n[[checkin]]\nname = \"a b\"\nevery_hours = 0\n",
+        )
+        .unwrap_err();
+        assert!(e.message.contains("unknown journal \"cloud\""));
+        assert!(e.message.contains("names may use only"));
+        assert!(e.message.contains("every_hours must be above 0"));
     }
 
     #[test]

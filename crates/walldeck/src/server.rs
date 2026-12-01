@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! HTTP: the JSON API, live updates over Server-Sent Events, and the TV page.
-use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_stream::wrappers::{IntervalStream, WatchStream};
-use walldeck_core::hub::Hub;
+use walldeck_core::errors::store::GroupState;
+use walldeck_core::errors::{ErrorEvent, Level};
+use walldeck_core::hub::{CheckinError, Hub};
 use walldeck_core::state::now_unix;
 
 #[derive(Clone)]
@@ -21,6 +25,9 @@ pub struct App {
     /// Serve the page from this folder instead of the copy built into the binary,
     /// so edits show on reload without rebuilding.
     pub web_dir: Option<PathBuf>,
+    /// `WALLDECK_TOKEN`: required as `Authorization: Bearer …` on every write. Unset means
+    /// writes are only accepted from this machine.
+    pub token: Option<String>,
 }
 
 /// The page files built into the binary.
@@ -41,6 +48,11 @@ const EMBEDDED: &[(&str, &str, &str)] = &[
         include_str!("../web/app.js"),
     ),
     (
+        "admin.html",
+        "text/html; charset=utf-8",
+        include_str!("../web/admin.html"),
+    ),
+    (
         "style.css",
         "text/css; charset=utf-8",
         include_str!("../web/style.css"),
@@ -56,7 +68,170 @@ pub fn router(app: App) -> Router {
         .route("/api/state", get(state))
         .route("/api/events", get(events))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/admin", get(|s| page(s, Path("admin.html".to_string()))))
+        .route("/api/errors", get(errors))
+        .route("/api/errors/{id}/{action}", post(error_action))
+        .route("/api/ingest", post(ingest))
+        .route("/api/checkin/{name}", post(checkin))
         .with_state(app)
+}
+
+/// Compare without stopping at the first difference.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Writes need the token, or (with no token set) a request from this machine.
+fn authorize(app: &App, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    match &app.token {
+        Some(t) => {
+            let given = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .unwrap_or("");
+            if same(given.as_bytes(), t.as_bytes()) {
+                Ok(())
+            } else {
+                Err((StatusCode::UNAUTHORIZED, "missing or wrong token\n").into_response())
+            }
+        }
+        None if peer.ip().is_loopback() => Ok(()),
+        None => Err((
+            StatusCode::FORBIDDEN,
+            "set WALLDECK_TOKEN on the walldeck server to accept writes from other machines\n",
+        )
+            .into_response()),
+    }
+}
+
+fn bad(msg: impl Into<String>) -> Response {
+    (StatusCode::BAD_REQUEST, format!("{}\n", msg.into())).into_response()
+}
+
+#[derive(Deserialize)]
+struct ErrorsQuery {
+    #[serde(default)]
+    all: bool,
+    limit: Option<usize>,
+}
+
+async fn errors(State(app): State<App>, Query(q): Query<ErrorsQuery>) -> impl IntoResponse {
+    Json(app.hub.groups(q.all, q.limit.unwrap_or(200).min(2000)))
+}
+
+async fn error_action(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path((id, action)): Path<(i64, String)>,
+) -> Response {
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let state = match action.as_str() {
+        "ack" => GroupState::Seen,
+        "mute" => GroupState::Muted,
+        "unmute" => GroupState::New,
+        _ => return bad("action must be ack, mute or unmute"),
+    };
+    if app.hub.set_group_state(id, state) {
+        (StatusCode::OK, "ok\n").into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "no such error group\n").into_response()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IngestBody {
+    host: String,
+    source: String,
+    message: String,
+    #[serde(default)]
+    level: Option<String>,
+}
+
+/// Errors from scripts and apps that don't log to journald.
+async fn ingest(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<IngestBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let Json(b) = match body {
+        Ok(b) => b,
+        Err(e) => {
+            return bad(format!(
+                "expected JSON {{host, source, message, level?}}: {e}"
+            ));
+        }
+    };
+    let level = match b.level.as_deref() {
+        None => Level::Error,
+        Some(l) => match Level::parse(l) {
+            Some(l) => l,
+            None => return bad("level must be critical, error or warning"),
+        },
+    };
+    let (host, source, message) = (b.host.trim(), b.source.trim(), b.message.trim());
+    if host.is_empty() || source.is_empty() || message.is_empty() {
+        return bad("host, source and message must not be empty");
+    }
+    if host.len() > 255 || source.len() > 255 || message.len() > 8192 {
+        return bad("too long (host and source 255, message 8192)");
+    }
+    let ev = ErrorEvent {
+        host: host.into(),
+        source: source.into(),
+        level,
+        message: message.into(),
+        at: now_unix(),
+    };
+    match app.hub.record_error(&ev) {
+        Some(_) => (StatusCode::ACCEPTED, "ok\n").into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "error store failed\n").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CheckinQuery {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+/// `POST /api/checkin/<job>` (or `?status=fail`, with an optional message as the body).
+async fn checkin(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<CheckinQuery>,
+    body: String,
+) -> Response {
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let ok = match q.status.as_deref() {
+        None | Some("ok") => true,
+        Some("fail") => false,
+        Some(_) => return bad("status must be ok or fail"),
+    };
+    let msg: String = body.chars().take(2000).collect();
+    match app.hub.checkin(&name, ok, Some(&msg)) {
+        Ok(()) => (StatusCode::OK, "ok\n").into_response(),
+        Err(CheckinError::UnknownJob) => (
+            StatusCode::NOT_FOUND,
+            format!("no [[checkin]] named \"{name}\" in walldeck.toml\n"),
+        )
+            .into_response(),
+        Err(CheckinError::Store(e)) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}\n")).into_response()
+        }
+    }
 }
 
 async fn state(State(app): State<App>) -> impl IntoResponse {
@@ -110,4 +285,42 @@ async fn page(State(app): State<App>, Path(file): Path<String>) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(token: Option<&str>) -> App {
+        App {
+            hub: Hub::new(Default::default(), true),
+            web_dir: None,
+            token: token.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn no_token_means_this_machine_only() {
+        let h = HeaderMap::new();
+        assert!(authorize(&app(None), "127.0.0.1:5000".parse().unwrap(), &h).is_ok());
+        assert!(authorize(&app(None), "[::1]:5000".parse().unwrap(), &h).is_ok());
+        let r = authorize(&app(None), "192.168.1.20:5000".parse().unwrap(), &h).unwrap_err();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn token_applies_to_every_peer() {
+        let mut h = HeaderMap::new();
+        let lan: SocketAddr = "192.168.1.20:5000".parse().unwrap();
+        assert!(authorize(&app(Some("t")), "127.0.0.1:1".parse().unwrap(), &h).is_err());
+        h.insert(header::AUTHORIZATION, "Bearer t".parse().unwrap());
+        assert!(authorize(&app(Some("t")), lan, &h).is_ok());
+    }
+
+    #[test]
+    fn same_compares_whole_strings() {
+        assert!(same(b"abc", b"abc"));
+        assert!(!same(b"abc", b"abd"));
+        assert!(!same(b"abc", b"ab"));
+    }
 }

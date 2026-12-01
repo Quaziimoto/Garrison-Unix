@@ -71,10 +71,59 @@ test("summary: calm, warn, down, stale, offline", () => {
 });
 
 test("grid columns", () => {
-  assert.deepEqual([1, 2, 4, 5, 9, 10, 12, 13].map(WD.gridColumns), [1, 2, 2, 3, 3, 4, 4, 5]);
+  assert.deepEqual([1, 2, 4, 5, 9, 10, 12, 13].map((n) => WD.gridColumns(n)), [1, 2, 2, 3, 3, 4, 4, 5]);
+  assert.deepEqual([1, 2, 5, 6, 7, 12, 13].map((n) => WD.gridColumns(n, true)), [1, 2, 2, 2, 3, 3, 4]);
+});
+
+function group(id, extra = {}) {
+  return { id, host: "rhel", source: "php-fpm.service", level: "error", template: "t",
+    message: `msg ${id}`, samples: [], count: 1, first_seen: NOW - 600, last_seen: NOW - 30,
+    state: "new", acked_at: null, ...extra };
+}
+
+test("summary counts new errors and turns amber", () => {
+  const s = state([host("a", "ok")]);
+  s.errors = { active: [group(1)], active_count: 3 };
+  assert.deepEqual(WD.summary(s, NOW, true), { level: "warn", text: "3 new errors" });
+  s.hosts[0].status = "down";
+  assert.equal(WD.summary(s, NOW, true).text, "1 down · 3 new errors");
+});
+
+test("errors panel rows, more and journal footer", () => {
+  const s = state([], { "errors:local": src(NOW - 5, 30), "errors:remote": src(NOW - 5, 30) });
+  const groups = Array.from({ length: 8 }, (_, i) => group(i + 1));
+  groups[0] = group(1, { count: 36, source: "checkin:nightly-backup", last_seen: NOW - 120, first_seen: NOW - 2400 });
+  s.errors = { active: groups, active_count: 11 };
+  const m = WD.errorsModel(s, NOW);
+  assert.equal(m.rows.length, WD.MAX_ERROR_ROWS);
+  assert.equal(m.more, 11 - WD.MAX_ERROR_ROWS);
+  assert.deepEqual(m.rows[0], { id: 1, level: "error", where: "rhel · check-in nightly-backup",
+    message: "msg 1", count: "×36", when: "2 min ago, first 40 min ago" });
+  assert.equal(m.rows[1].count, "");
+  assert.equal(m.rows[1].when, "30 s ago");
+  assert.deepEqual(m.footer, { warn: false, text: "Watching local and remote journals" });
+  assert.equal(m.stale, false);
+});
+
+test("errors panel: broken journal is amber, all broken is stale", () => {
+  const s = state([], { "errors:remote": src(null, 30, "/var/log/journal/remote does not exist") });
+  s.errors = { active: [], active_count: 0 };
+  const m = WD.errorsModel(s, NOW);
+  assert.deepEqual(m.footer, { warn: true, text: "remote journal: /var/log/journal/remote does not exist" });
+  assert.equal(m.stale, true);
+  const off = WD.errorsModel(state([]), NOW);
+  assert.equal(off.footer.text, "Journal reading off · ingest and check-ins only");
+  assert.equal(off.stale, false);
+});
+
+test("freshIds: nothing on first load, then only new ids", () => {
+  const rows = [{ id: 1 }, { id: 2 }];
+  assert.deepEqual([...WD.freshIds(null, rows)], []);
+  assert.deepEqual([...WD.freshIds(new Set([1]), rows)], [2]);
 });
 
 test("layout zones", () => {
+  assert.equal(WD.layout(["servers", "errors"]).areas, '"servers errors"');
   assert.equal(WD.layout(["servers"]).areas, '"servers"');
   const full = WD.layout(["servers", "errors", "sports", "github", "news"]);
   assert.equal(full.areas, '"servers errors" "servers sports" "github news"');
