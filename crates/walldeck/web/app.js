@@ -129,18 +129,21 @@ function serversPanel() {
 }
 
 function errorsPanel() {
-  const m = WD.errorsModel(state, now());
+  // sharing the right column with sports leaves room for two rows
+  const withSports = state.panels.includes("sports") && (state.sports || []).length > 0;
+  const m = WD.errorsModel(state, now(), withSports ? 2 : WD.MAX_ERROR_ROWS);
   const p = el("section", `panel errors-panel${m.stale ? " stale" : ""}`);
   p.style.gridArea = "errors";
   const head = el("div", "panel-head");
-  head.append(el("h2", null, "Errors"), el("span", m.count ? "aside new" : "aside", m.count ? `${m.count} new` : ""));
+  const shown = m.more ? ` · newest ${m.rows.length}` : "";
+  head.append(el("h2", null, "Errors"), el("span", m.count ? "aside new" : "aside", m.count ? `${m.count} new${withSports ? shown : ""}` : ""));
   p.append(head);
 
   const t = Date.now();
   for (const id of WD.freshIds(knownErrorIds, m.rows)) pulsing.set(id, t + 3000);
   knownErrorIds = new Set(m.rows.map((r) => r.id));
 
-  const list = el("div", "err-list");
+  const list = el("div", withSports ? "err-list compact" : "err-list");
   if (!m.rows.length) {
     const calm = el("div", "err-calm");
     calm.innerHTML = icon("ok");
@@ -155,17 +158,88 @@ function errorsPanel() {
     const body = el("div", "err-body");
     const top = el("div", "err-top");
     top.append(el("span", "err-where", r.where));
+    if (withSports) top.append(el("span", "err-when", r.when.split(",")[0]));
     if (r.count) top.append(el("span", "err-count", r.count));
-    body.append(top, el("div", "err-msg", r.message), el("div", "err-when", r.when));
+    body.append(top, el("div", "err-msg", r.message));
+    if (!withSports) body.append(el("div", "err-when", r.when));
     row.append(ic, body);
     list.append(row);
   }
-  if (m.more) list.append(el("div", "err-more", `+${m.more} more · walldeck errors or /admin`));
-  p.append(list, el("div", `err-foot${m.footer.warn ? " warn" : ""}`, m.footer.text));
+  if (m.more && !withSports) list.append(el("div", "err-more", `+${m.more} more · walldeck errors or /admin`));
+  p.append(list);
+  // beside sports there's only room for the footer when it has something to warn about
+  if (!withSports || m.footer.warn) p.append(el("div", `err-foot${m.footer.warn ? " warn" : ""}`, m.footer.text));
   return p;
 }
 
-const PANELS = { servers: serversPanel, errors: errorsPanel };
+/** A team's logo, or its initials in a circle until the logo is cached. */
+function badge(side, cls) {
+  const b = el("span", `badge-team ${cls || ""}`);
+  if (side && side.logo) {
+    const img = el("img");
+    img.src = side.logo;
+    img.alt = "";
+    img.onerror = () => { b.replaceChildren(side.short.slice(0, 4)); b.classList.add("mono"); };
+    b.append(img);
+  } else {
+    b.classList.add("mono");
+    b.textContent = side ? side.short.slice(0, 4) : "?";
+  }
+  return b;
+}
+
+// The page redraws every second; the sports panel is reused while it shows the same thing,
+// so logos aren't recreated (and re-decoded, which flickers) each time.
+let sportsCache = { key: null, el: null };
+
+function sportsPanel() {
+  const m = WD.sportsModel(state, now());
+  const key = JSON.stringify(m);
+  if (key === sportsCache.key && sportsCache.el) return sportsCache.el;
+  const p = el("section", "panel sports-panel");
+  p.style.gridArea = "sports";
+  const head = el("div", "panel-head");
+  head.append(el("h2", null, "Sports"), el("span", "aside", m.broken.length ? `can't update ${m.broken.join(", ")}` : ""));
+  if (m.broken.length) head.lastChild.classList.add("warn-text");
+  p.append(head);
+
+  if (m.card) {
+    const c = m.card;
+    const card = el("div", `game-card ${c.kind}`);
+    const side = (s) => {
+      const box = el("div", `gc-side${s.ours ? " ours" : ""}`);
+      box.append(badge(s, "big"), el("div", "gc-name", s.name));
+      return box;
+    };
+    const mid = el("div", "gc-mid");
+    if (c.kind === "live") {
+      mid.append(el("span", "live-pill", "LIVE"),
+        el("div", "gc-score", `${c.away.score ?? 0} – ${c.home.score ?? 0}`),
+        el("div", "gc-when", c.when));
+    } else {
+      mid.append(el("div", "gc-at", "@"), el("div", "gc-when", c.when));
+      if (c.countdown) mid.append(el("div", "gc-count", c.countdown));
+    }
+    const comp = el("div", "gc-comp", c.competition + (c.detail ? ` · ${c.detail}` : ""));
+    const row = el("div", "gc-row");
+    row.append(side(c.away), mid, side(c.home));
+    card.append(comp, row);
+    p.append(card);
+  }
+
+  const list = el("div", "team-list");
+  for (const r of m.rows) {
+    const line = el("div", `team-line ${r.kind}`);
+    line.append(badge({ short: r.short, logo: r.logo }, "small"), el("span", "tl-name", r.name),
+      el("span", "tl-text", r.text), el("span", "tl-sub", r.sub));
+    list.append(line);
+  }
+  p.append(list);
+  sportsCache = { key, el: p };
+  return p;
+}
+
+const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel };
 
 function renderGrid() {
   const grid = $("grid");
@@ -193,8 +267,7 @@ function connect() {
     startedAt = next.started_at;
     state = next;
     lastEventMs = Date.now();
-    skew = state.generated_at - Date.now() / 1000;
-    render();
+    safeRender();
   });
   es.addEventListener("ping", (e) => {
     lastEventMs = Date.now();
@@ -203,6 +276,25 @@ function connect() {
   // EventSource reconnects by itself; the offline overlay covers the gap.
 }
 
+// A bug in this page must never look like a quiet, healthy wall: say so on screen.
+let pageError = null;
+window.addEventListener("error", (e) => showPageError(e.message + (e.lineno ? ` (line ${e.lineno})` : "")));
+window.addEventListener("unhandledrejection", (e) => showPageError(String(e.reason)));
+function showPageError(msg) {
+  pageError = msg;
+  const ce = $("config-error");
+  ce.hidden = false;
+  ce.textContent = `This page hit an error and may be out of date: ${msg}`;
+}
+
+function safeRender() {
+  try {
+    render();
+  } catch (e) {
+    showPageError(`${e.message}${e.stack ? " @ " + e.stack.split("\n")[1]?.trim() : ""}`);
+  }
+}
+
 connect();
-render();
-setInterval(render, 1000);
+safeRender();
+setInterval(safeRender, 1000);

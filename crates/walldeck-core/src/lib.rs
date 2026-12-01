@@ -7,4 +7,5 @@ pub mod errors;
 pub mod hub;
 pub mod metrics;
 pub mod remote;
+pub mod sports;
 pub mod state;

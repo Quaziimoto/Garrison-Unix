@@ -175,7 +175,14 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!("error store {}", db.display());
                 let store = walldeck_core::errors::store::Store::open(&db)
                     .with_context(|| format!("can't open {}", db.display()))?;
-                hub::Hub::with_store(cfg, false, store)
+                let hub = hub::Hub::with_store(cfg, false, store);
+                let logos = db
+                    .parent()
+                    .map(|d| d.join("logos"))
+                    .unwrap_or_else(|| "logos".into());
+                tracing::info!("team logos {}", logos.display());
+                hub.set_logo_dir(logos);
+                hub
             };
             let token = std::env::var("WALLDECK_TOKEN")
                 .ok()

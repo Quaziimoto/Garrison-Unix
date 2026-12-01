@@ -1,0 +1,916 @@
+{
+ "team": {
+  "id": "367",
+  "abbreviation": "TOT",
+  "displayName": "Tottenham Hotspur",
+  "color": "ffffff",
+  "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/367.png",
+  "logoDark": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/367.png"
+ },
+ "events": [
+  {
+   "id": "401878749",
+   "date": "2026-12-03T20:00Z",
+   "name": "Fulham at Tottenham Hotspur",
+   "shortName": "FUL @ TOT",
+   "seasonType": {
+    "id": "1",
+    "type": 14308,
+    "name": "2026-27 English Premier League",
+    "abbreviation": "2026-27 English Premier League"
+   },
+   "timeValid": true,
+   "competitions": [
+    {
+     "id": "401878749",
+     "date": "2026-12-03T20:00Z",
+     "timeValid": true,
+     "neutralSite": false,
+     "boxscoreAvailable": true,
+     "ticketsAvailable": true,
+     "competitors": [
+      {
+       "id": "367",
+       "type": "team",
+       "order": 0,
+       "homeAway": "home",
+       "winner": false,
+       "team": {
+        "id": "367",
+        "location": "Tottenham Hotspur",
+        "nickname": "Spurs",
+        "abbreviation": "TOT",
+        "displayName": "Tottenham Hotspur",
+        "shortDisplayName": "Spurs",
+        "logos": [
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500/367.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "default"
+          ],
+          "lastUpdated": "2024-01-04T17:49Z"
+         },
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/367.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "dark"
+          ],
+          "lastUpdated": "2024-01-04T17:52Z"
+         }
+        ]
+       }
+      },
+      {
+       "id": "370",
+       "type": "team",
+       "order": 1,
+       "homeAway": "away",
+       "winner": false,
+       "team": {
+        "id": "370",
+        "location": "Fulham",
+        "nickname": "Fulham",
+        "abbreviation": "FUL",
+        "displayName": "Fulham",
+        "shortDisplayName": "Fulham",
+        "logos": [
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500/370.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "default"
+          ],
+          "lastUpdated": "2019-05-08T16:07Z"
+         },
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/370.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "dark"
+          ],
+          "lastUpdated": "2019-05-08T16:07Z"
+         }
+        ]
+       }
+      }
+     ],
+     "odds": [
+      {
+       "provider": {
+        "id": "100",
+        "name": "DraftKings",
+        "priority": 1
+       },
+       "details": "TOT -130",
+       "overUnder": 2.5,
+       "spread": -0.5,
+       "awayTeamOdds": {
+        "favorite": false,
+        "underdog": true,
+        "moneyLine": 360,
+        "spreadOdds": 105.0,
+        "open": {
+         "favorite": false,
+         "pointSpread": {
+          "alternateDisplayValue": "+0.5",
+          "american": "+0.5"
+         },
+         "spread": {
+          "value": 1.86,
+          "displayValue": "20/23",
+          "alternateDisplayValue": "-115",
+          "decimal": 1.86,
+          "fraction": "20/23",
+          "american": "-115"
+         },
+         "moneyLine": {
+          "value": 3.9,
+          "displayValue": "29/10",
+          "alternateDisplayValue": "+290",
+          "decimal": 3.9,
+          "fraction": "29/10",
+          "american": "+290"
+         }
+        },
+        "current": {
+         "pointSpread": {
+          "alternateDisplayValue": "+0.5",
+          "american": "+0.5"
+         },
+         "spread": {
+          "value": 2.05,
+          "displayValue": "21/20",
+          "alternateDisplayValue": "+105",
+          "decimal": 2.05,
+          "fraction": "21/20",
+          "american": "+105"
+         },
+         "moneyLine": {
+          "value": 4.6,
+          "displayValue": "18/5",
+          "alternateDisplayValue": "+360",
+          "decimal": 4.6,
+          "fraction": "18/5",
+          "american": "+360"
+         }
+        },
+        "team": {
+         "id": "370",
+         "name": "Fulham",
+         "abbreviation": "FUL",
+         "displayName": "Fulham",
+         "shortDisplayName": "Fulham"
+        }
+       },
+       "homeTeamOdds": {
+        "favorite": true,
+        "underdog": false,
+        "moneyLine": -130,
+        "spreadOdds": -145.0,
+        "open": {
+         "favorite": true,
+         "pointSpread": {
+          "alternateDisplayValue": "-0.5",
+          "american": "-0.5"
+         },
+         "spread": {
+          "value": 1.74,
+          "displayValue": "20/27",
+          "alternateDisplayValue": "-135",
+          "decimal": 1.74,
+          "fraction": "20/27",
+          "american": "-135"
+         },
+         "moneyLine": {
+          "value": 1.83,
+          "displayValue": "5/6",
+          "alternateDisplayValue": "-120",
+          "decimal": 1.83,
+          "fraction": "5/6",
+          "american": "-120"
+         }
+        },
+        "current": {
+         "pointSpread": {
+          "alternateDisplayValue": "-0.5",
+          "american": "-0.5"
+         },
+         "spread": {
+          "value": 1.68,
+          "displayValue": "20/29",
+          "alternateDisplayValue": "-145",
+          "decimal": 1.68,
+          "fraction": "20/29",
+          "american": "-145"
+         },
+         "moneyLine": {
+          "value": 1.76,
+          "displayValue": "10/13",
+          "alternateDisplayValue": "-130",
+          "decimal": 1.76,
+          "fraction": "10/13",
+          "american": "-130"
+         }
+        },
+        "team": {
+         "id": "367",
+         "name": "Tottenham Hotspur",
+         "abbreviation": "TOT",
+         "displayName": "Tottenham Hotspur",
+         "shortDisplayName": "Spurs"
+        }
+       },
+       "drawOdds": {
+        "moneyLine": 280.0
+       },
+       "links": [
+        {
+         "language": "en-US",
+         "rel": [
+          "home",
+          "desktop",
+          "bets",
+          "draftkings"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0ML87388377_1",
+         "text": "Home Bet",
+         "shortText": "Home Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "away",
+          "desktop",
+          "bets",
+          "draftkings"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0ML87388377_3",
+         "text": "Away Bet",
+         "shortText": "Away Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "draw",
+          "desktop",
+          "bets",
+          "draftkings"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0ML87388377_2",
+         "text": "Draw Bet",
+         "shortText": "Draw Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "homeSpread",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0HC87388505N50_1",
+         "text": "Home Point Spread",
+         "shortText": "Home Point Spread",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "awaySpread",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0HC87388505P50_3",
+         "text": "Away Point Spread",
+         "shortText": "Away Point Spread",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "over",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0OU87388500O250_1",
+         "text": "Over Odds",
+         "shortText": "Over Odds",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "under",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433%3Foutcomes%3D0OU87388500U250_3",
+         "text": "Under Odds",
+         "shortText": "Under Odds",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "game",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35076433",
+         "text": "Game",
+         "shortText": "Game",
+         "isExternal": true,
+         "isPremium": false
+        }
+       ]
+      },
+      {
+       "provider": {
+        "id": "2000",
+        "name": "Bet 365",
+        "priority": 0
+       },
+       "awayTeamOdds": {
+        "team": {
+         "id": "370",
+         "name": "Fulham",
+         "abbreviation": "FUL",
+         "displayName": "Fulham",
+         "shortDisplayName": "Fulham"
+        },
+        "odds": {
+         "summary": "15/4",
+         "value": 4.75,
+         "handicap": 0.0
+        }
+       },
+       "homeTeamOdds": {
+        "team": {
+         "id": "367",
+         "name": "Tottenham Hotspur",
+         "abbreviation": "TOT",
+         "displayName": "Tottenham Hotspur",
+         "shortDisplayName": "Spurs"
+        },
+        "odds": {
+         "summary": "3/4",
+         "value": 1.75,
+         "handicap": 0.0
+        }
+       },
+       "drawOdds": {
+        "summary": "13/5",
+        "value": 3.6,
+        "handicap": 0.0
+       },
+       "links": [
+        {
+         "language": "en-US",
+         "rel": [
+          "home",
+          "desktop",
+          "bets",
+          "bet-365"
+         ],
+         "href": "https://www.bet365.com/dl/sportsbookredirect?affiliate=365_307577&bet=1&bs=204331189-420816200~3/4",
+         "text": "Home Bet",
+         "shortText": "Home Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "away",
+          "desktop",
+          "bets",
+          "bet-365"
+         ],
+         "href": "https://www.bet365.com/dl/sportsbookredirect?affiliate=365_307577&bet=1&bs=204331189-420816205~15/4",
+         "text": "Away Bet",
+         "shortText": "Away Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "draw",
+          "desktop",
+          "bets",
+          "bet-365"
+         ],
+         "href": "https://www.bet365.com/dl/sportsbookredirect?affiliate=365_307577&bet=1&bs=204331189-420816204~13/5",
+         "text": "Draw Bet",
+         "shortText": "Draw Bet",
+         "isExternal": true,
+         "isPremium": false
+        }
+       ]
+      }
+     ],
+     "status": {
+      "clock": 0.0,
+      "addedClock": 0.0,
+      "displayClock": "0'",
+      "period": 0,
+      "type": {
+       "id": "1",
+       "name": "STATUS_SCHEDULED",
+       "state": "pre",
+       "completed": false,
+       "description": "Scheduled",
+       "detail": "Thu, December 3rd at 3:00 PM EST",
+       "shortDetail": "12/3 - 3:00 PM EST"
+      }
+     }
+    }
+   ],
+   "league": {
+    "id": "700",
+    "alternateId": "23",
+    "name": "English Premier League",
+    "abbreviation": "Premier League",
+    "shortName": "Premier League",
+    "midsizeName": "ENG.1",
+    "slug": "eng.1",
+    "isTournament": false
+   }
+  },
+  {
+   "id": "401879209",
+   "date": "2026-12-06T16:30Z",
+   "name": "Arsenal at Tottenham Hotspur",
+   "shortName": "ARS @ TOT",
+   "seasonType": {
+    "id": "1",
+    "type": 14308,
+    "name": "2026-27 English Premier League",
+    "abbreviation": "2026-27 English Premier League"
+   },
+   "timeValid": true,
+   "competitions": [
+    {
+     "id": "401879209",
+     "date": "2026-12-06T16:30Z",
+     "timeValid": true,
+     "neutralSite": false,
+     "boxscoreAvailable": true,
+     "ticketsAvailable": true,
+     "competitors": [
+      {
+       "id": "367",
+       "type": "team",
+       "order": 0,
+       "homeAway": "home",
+       "winner": false,
+       "team": {
+        "id": "367",
+        "location": "Tottenham Hotspur",
+        "nickname": "Spurs",
+        "abbreviation": "TOT",
+        "displayName": "Tottenham Hotspur",
+        "shortDisplayName": "Spurs",
+        "logos": [
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500/367.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "default"
+          ],
+          "lastUpdated": "2024-01-04T17:49Z"
+         },
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/367.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "dark"
+          ],
+          "lastUpdated": "2024-01-04T17:52Z"
+         }
+        ]
+       }
+      },
+      {
+       "id": "359",
+       "type": "team",
+       "order": 1,
+       "homeAway": "away",
+       "winner": false,
+       "team": {
+        "id": "359",
+        "location": "Arsenal",
+        "nickname": "Gunners",
+        "abbreviation": "ARS",
+        "displayName": "Arsenal",
+        "shortDisplayName": "Arsenal",
+        "logos": [
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500/359.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "default"
+          ],
+          "lastUpdated": "2019-05-08T16:07Z"
+         },
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/359.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "dark"
+          ],
+          "lastUpdated": "2019-05-08T16:07Z"
+         }
+        ]
+       }
+      }
+     ],
+     "odds": [
+      {
+       "provider": {
+        "id": "100",
+        "name": "DraftKings",
+        "priority": 1
+       },
+       "details": "ARS +100",
+       "overUnder": 2.5,
+       "spread": 0.5,
+       "awayTeamOdds": {
+        "favorite": true,
+        "underdog": false,
+        "moneyLine": 100,
+        "spreadOdds": -110.0,
+        "open": {
+         "favorite": true,
+         "pointSpread": {
+          "alternateDisplayValue": "-0.5",
+          "american": "-0.5"
+         },
+         "spread": {
+          "value": 1.95,
+          "displayValue": "20/21",
+          "alternateDisplayValue": "-105",
+          "decimal": 1.95,
+          "fraction": "20/21",
+          "american": "-105"
+         },
+         "moneyLine": {
+          "value": 2.05,
+          "displayValue": "21/20",
+          "alternateDisplayValue": "+105",
+          "decimal": 2.05,
+          "fraction": "21/20",
+          "american": "+105"
+         }
+        },
+        "current": {
+         "pointSpread": {
+          "alternateDisplayValue": "-0.5",
+          "american": "-0.5"
+         },
+         "spread": {
+          "value": 1.9,
+          "displayValue": "10/11",
+          "alternateDisplayValue": "-110",
+          "decimal": 1.9,
+          "fraction": "10/11",
+          "american": "-110"
+         },
+         "moneyLine": {
+          "value": 2.0,
+          "displayValue": "1/1",
+          "alternateDisplayValue": "+100",
+          "decimal": 2.0,
+          "fraction": "1/1",
+          "american": "+100"
+         }
+        },
+        "team": {
+         "id": "359",
+         "name": "Arsenal",
+         "abbreviation": "ARS",
+         "displayName": "Arsenal",
+         "shortDisplayName": "Arsenal"
+        }
+       },
+       "homeTeamOdds": {
+        "favorite": false,
+        "underdog": true,
+        "moneyLine": 255,
+        "spreadOdds": -135.0,
+        "open": {
+         "favorite": false,
+         "pointSpread": {
+          "alternateDisplayValue": "+0.5",
+          "american": "+0.5"
+         },
+         "spread": {
+          "value": 1.74,
+          "displayValue": "20/27",
+          "alternateDisplayValue": "-135",
+          "decimal": 1.74,
+          "fraction": "20/27",
+          "american": "-135"
+         },
+         "moneyLine": {
+          "value": 3.45,
+          "displayValue": "49/20",
+          "alternateDisplayValue": "+245",
+          "decimal": 3.45,
+          "fraction": "49/20",
+          "american": "+245"
+         }
+        },
+        "current": {
+         "pointSpread": {
+          "alternateDisplayValue": "+0.5",
+          "american": "+0.5"
+         },
+         "spread": {
+          "value": 1.74,
+          "displayValue": "20/27",
+          "alternateDisplayValue": "-135",
+          "decimal": 1.74,
+          "fraction": "20/27",
+          "american": "-135"
+         },
+         "moneyLine": {
+          "value": 3.55,
+          "displayValue": "51/20",
+          "alternateDisplayValue": "+255",
+          "decimal": 3.55,
+          "fraction": "51/20",
+          "american": "+255"
+         }
+        },
+        "team": {
+         "id": "367",
+         "name": "Tottenham Hotspur",
+         "abbreviation": "TOT",
+         "displayName": "Tottenham Hotspur",
+         "shortDisplayName": "Spurs"
+        }
+       },
+       "drawOdds": {
+        "moneyLine": 250.0
+       },
+       "links": [
+        {
+         "language": "en-US",
+         "rel": [
+          "home",
+          "desktop",
+          "bets",
+          "draftkings"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0ML87484092_1",
+         "text": "Home Bet",
+         "shortText": "Home Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "away",
+          "desktop",
+          "bets",
+          "draftkings"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0ML87484092_3",
+         "text": "Away Bet",
+         "shortText": "Away Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "draw",
+          "desktop",
+          "bets",
+          "draftkings"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0ML87484092_2",
+         "text": "Draw Bet",
+         "shortText": "Draw Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "homeSpread",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0HC87484341P50_1",
+         "text": "Home Point Spread",
+         "shortText": "Home Point Spread",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "awaySpread",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0HC87484341N50_3",
+         "text": "Away Point Spread",
+         "shortText": "Away Point Spread",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "over",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0OU87484336O250_1",
+         "text": "Over Odds",
+         "shortText": "Over Odds",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "under",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484%3Foutcomes%3D0OU87484336U250_3",
+         "text": "Under Odds",
+         "shortText": "Under Odds",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "game",
+          "desktop",
+          "bets"
+         ],
+         "href": "https://sportsbook.draftkings.com/gateway?s=__s__&wpcid=__wpcid__&wpsrc=413&wpcn=ESPN&wpscn=Widget&wpcrn=BetSlipDeepLink&wpscid=__wpscid__&wpcrid=xx&preurl=https%3A%2F%2Fsportsbook.draftkings.com%2Fevent%2F35114484",
+         "text": "Game",
+         "shortText": "Game",
+         "isExternal": true,
+         "isPremium": false
+        }
+       ]
+      },
+      {
+       "provider": {
+        "id": "2000",
+        "name": "Bet 365",
+        "priority": 0
+       },
+       "awayTeamOdds": {
+        "team": {
+         "id": "359",
+         "name": "Arsenal",
+         "abbreviation": "ARS",
+         "displayName": "Arsenal",
+         "shortDisplayName": "Arsenal"
+        },
+        "odds": {
+         "summary": "21/20",
+         "value": 2.05,
+         "handicap": 0.0
+        }
+       },
+       "homeTeamOdds": {
+        "team": {
+         "id": "367",
+         "name": "Tottenham Hotspur",
+         "abbreviation": "TOT",
+         "displayName": "Tottenham Hotspur",
+         "shortDisplayName": "Spurs"
+        },
+        "odds": {
+         "summary": "5/2",
+         "value": 3.5,
+         "handicap": 0.0
+        }
+       },
+       "drawOdds": {
+        "summary": "12/5",
+        "value": 3.4,
+        "handicap": 0.0
+       },
+       "links": [
+        {
+         "language": "en-US",
+         "rel": [
+          "home",
+          "desktop",
+          "bets",
+          "bet-365"
+         ],
+         "href": "https://www.bet365.com/dl/sportsbookredirect?affiliate=365_307577&bet=1&bs=204331231-420820113~5/2",
+         "text": "Home Bet",
+         "shortText": "Home Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "away",
+          "desktop",
+          "bets",
+          "bet-365"
+         ],
+         "href": "https://www.bet365.com/dl/sportsbookredirect?affiliate=365_307577&bet=1&bs=204331231-420820118~21/20",
+         "text": "Away Bet",
+         "shortText": "Away Bet",
+         "isExternal": true,
+         "isPremium": false
+        },
+        {
+         "language": "en-US",
+         "rel": [
+          "draw",
+          "desktop",
+          "bets",
+          "bet-365"
+         ],
+         "href": "https://www.bet365.com/dl/sportsbookredirect?affiliate=365_307577&bet=1&bs=204331231-420820117~12/5",
+         "text": "Draw Bet",
+         "shortText": "Draw Bet",
+         "isExternal": true,
+         "isPremium": false
+        }
+       ]
+      }
+     ],
+     "status": {
+      "clock": 0.0,
+      "addedClock": 0.0,
+      "displayClock": "0'",
+      "period": 0,
+      "type": {
+       "id": "1",
+       "name": "STATUS_SCHEDULED",
+       "state": "pre",
+       "completed": false,
+       "description": "Scheduled",
+       "detail": "Sun, December 6th at 11:30 AM EST",
+       "shortDetail": "12/6 - 11:30 AM EST"
+      }
+     }
+    }
+   ],
+   "league": {
+    "id": "700",
+    "alternateId": "23",
+    "name": "English Premier League",
+    "abbreviation": "Premier League",
+    "shortName": "Premier League",
+    "midsizeName": "ENG.1",
+    "slug": "eng.1",
+    "isTournament": false
+   }
+  }
+ ]
+}

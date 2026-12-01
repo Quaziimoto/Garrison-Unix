@@ -294,3 +294,39 @@ async fn admin_page_is_served() {
         .unwrap();
     assert!(body.contains("<title>walldeck errors</title>"));
 }
+
+#[tokio::test]
+async fn logos_only_serve_safe_names() {
+    let hub = with_checkin();
+    let dir = std::env::temp_dir().join(format!("walldeck-logos-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("0123456789abcdef.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.join("secret.txt"), "no").unwrap();
+    hub.set_logo_dir(dir);
+    let base = serve(hub, None, None).await;
+    let r = reqwest::get(format!("{base}/logos/0123456789abcdef.svg"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/svg+xml");
+    assert!(
+        r.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .starts_with("default-src 'none'")
+    );
+    assert_eq!(
+        reqwest::get(format!("{base}/logos/secret.txt"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        reqwest::get(format!("{base}/logos/..%2Fsecret.txt"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}

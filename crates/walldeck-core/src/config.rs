@@ -17,6 +17,56 @@ pub struct Config {
     pub errors: Errors,
     #[serde(rename = "checkin")]
     pub checkins: Vec<Checkin>,
+    pub sports: Sports,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sports {
+    /// Normal polling, per team.
+    pub poll_minutes: u64,
+    /// Polling while a game is live or about to start.
+    pub live_seconds: u64,
+    /// How long a final score stays up after the game.
+    pub final_hours: u64,
+    /// PandaScore's game slug for Counter-Strike.
+    pub pandascore_game: String,
+    #[serde(rename = "team")]
+    pub teams: Vec<SportsTeam>,
+}
+
+impl Default for Sports {
+    fn default() -> Self {
+        Sports {
+            poll_minutes: 60,
+            live_seconds: 60,
+            final_hours: 12,
+            pandascore_game: "csgo".into(),
+            teams: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SportsProvider {
+    /// ESPN's public API: NFL, NBA, MLB, NHL, soccer leagues.
+    Espn,
+    /// PandaScore (needs PANDASCORE_TOKEN): esports.
+    Pandascore,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SportsTeam {
+    pub name: String,
+    pub provider: SportsProvider,
+    /// ESPN: the team's id or abbreviation in its leagues ("cle", "367").
+    /// PandaScore: the team's slug or numeric id ("team-spirit").
+    pub id: String,
+    /// ESPN league paths, e.g. ["football/nfl"] or ["soccer/eng.1", "soccer/uefa.champions"].
+    #[serde(default)]
+    pub leagues: Vec<String>,
 }
 
 pub const JOURNALS: &[&str] = &["local", "remote"];
@@ -277,6 +327,47 @@ impl Config {
                 ));
             }
         }
+        let mut team_names = std::collections::HashSet::new();
+        for t in &self.sports.teams {
+            if t.name.trim().is_empty() || t.id.trim().is_empty() {
+                out.push("a [[sports.team]] needs a name and an id".into());
+            } else if !team_names.insert(t.name.as_str()) {
+                out.push(format!("sports team \"{}\" is listed twice", t.name));
+            }
+            if t.provider == SportsProvider::Espn {
+                if t.leagues.is_empty() {
+                    out.push(format!(
+                        "sports team \"{}\": ESPN teams need leagues, e.g. [\"football/nfl\"]",
+                        t.name
+                    ));
+                }
+                for l in &t.leagues {
+                    let ok = l.split('/').count() == 2
+                        && l.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')
+                        });
+                    if !ok {
+                        out.push(format!(
+                            "sports team \"{}\": league \"{l}\" should look like football/nfl or soccer/eng.1",
+                            t.name
+                        ));
+                    }
+                }
+            }
+            if !t
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.'))
+            {
+                out.push(format!(
+                    "sports team \"{}\": id \"{}\" has odd characters",
+                    t.name, t.id
+                ));
+            }
+        }
+        if self.sports.live_seconds < 15 || self.sports.poll_minutes < 5 {
+            out.push("sports: live_seconds must be at least 15 and poll_minutes at least 5 (be kind to free APIs)".into());
+        }
         if self.intervals.checks_seconds == 0 || self.intervals.metrics_seconds == 0 {
             out.push("intervals must be at least 1 second".into());
         }
@@ -395,6 +486,40 @@ mod tests {
         assert!(e.message.contains("unknown journal \"cloud\""));
         assert!(e.message.contains("names may use only"));
         assert!(e.message.contains("every_hours must be above 0"));
+    }
+
+    #[test]
+    fn sports_teams() {
+        let c = parse(
+            r#"
+            [[sports.team]]
+            name = "Cleveland Browns"
+            provider = "espn"
+            id = "cle"
+            leagues = ["football/nfl"]
+            [[sports.team]]
+            name = "Team Spirit"
+            provider = "pandascore"
+            id = "team-spirit"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.sports.teams.len(), 2);
+        assert_eq!(c.sports.teams[1].provider, SportsProvider::Pandascore);
+        assert_eq!(c.sports.poll_minutes, 60);
+        let e = parse(
+            "[sports]\nlive_seconds = 1\n[[sports.team]]\nname = \"x\"\nprovider = \"espn\"\nid = \"cle\"\nleagues = [\"nfl\"]\n",
+        )
+        .unwrap_err();
+        assert!(
+            e.message.contains("should look like football/nfl"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("be kind"));
+        let e = parse("[[sports.team]]\nname = \"x\"\nprovider = \"espn\"\nid = \"cle\"\n")
+            .unwrap_err();
+        assert!(e.message.contains("need leagues"));
     }
 
     #[test]

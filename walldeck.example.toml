@@ -60,3 +60,41 @@ retention_days = 30
 # every_hours = 24
 # grace_minutes = 120
 # host = "backup-nas"
+
+# Sports: the next game for each team, live scores, and finals for 12 hours.
+# ESPN needs no key. Team ids: the team's abbreviation in its league, or ESPN's number
+# (Tottenham is 367). Add soccer cups while the team is in them.
+[sports]
+poll_minutes = 60      # every minute instead while a game is live or about to start
+final_hours = 12
+
+[[sports.team]]
+name = "Cleveland Browns"
+provider = "espn"
+id = "cle"
+leagues = ["football/nfl"]
+
+[[sports.team]]
+name = "Cleveland Cavaliers"
+provider = "espn"
+id = "cle"
+leagues = ["basketball/nba"]
+
+[[sports.team]]
+name = "Cleveland Guardians"
+provider = "espn"
+id = "cle"
+leagues = ["baseball/mlb"]
+
+[[sports.team]]
+name = "Tottenham Hotspur"
+provider = "espn"
+id = "367"
+leagues = ["soccer/eng.1", "soccer/uefa.champions", "soccer/eng.fa", "soccer/eng.league_cup"]
+
+# Counter-Strike via PandaScore: free account at pandascore.co, then put
+# PANDASCORE_TOKEN=... in /etc/walldeck/env (or your shell for local runs).
+[[sports.team]]
+name = "Team Spirit"
+provider = "pandascore"
+id = "team-spirit"

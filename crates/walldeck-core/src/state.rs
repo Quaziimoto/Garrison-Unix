@@ -246,6 +246,8 @@ pub struct State {
     /// A host is down after this many failed rounds; the page shows "n of N failed".
     pub down_after: u32,
     pub errors: ErrorsView,
+    /// One entry per configured team, in config order.
+    pub sports: Vec<crate::sports::TeamView>,
 }
 
 /// The error groups the wall shows: new ones that repeated in the last 24 h.
@@ -273,6 +275,7 @@ impl State {
             thresholds: cfg.thresholds.clone(),
             down_after: cfg.intervals.down_after,
             errors: ErrorsView::default(),
+            sports: Vec::new(),
         };
         s.apply_config(cfg);
         s
@@ -317,6 +320,36 @@ impl State {
                 .unwrap_or_else(|| SourceHealth::new(JOURNAL_HEARTBEAT_SECS));
             self.sources.insert(key, s);
         }
+        let poll = cfg.sports.poll_minutes * 60;
+        for t in &cfg.sports.teams {
+            let key = format!("sports:{}", t.name);
+            let s = old_sources
+                .get(&key)
+                .cloned()
+                .map(|mut s| {
+                    s.interval_secs = poll;
+                    s
+                })
+                .unwrap_or_else(|| SourceHealth::new(poll));
+            self.sources.insert(key, s);
+        }
+        let old_sports = std::mem::take(&mut self.sports);
+        self.sports = cfg
+            .sports
+            .teams
+            .iter()
+            .map(|t| {
+                old_sports
+                    .iter()
+                    .find(|v| v.name == t.name)
+                    .cloned()
+                    .unwrap_or_else(|| crate::sports::TeamView {
+                        name: t.name.clone(),
+                        short: t.name.clone(),
+                        ..Default::default()
+                    })
+            })
+            .collect();
         self.title = cfg.display.title.clone();
         self.panels = cfg.display.panels.clone();
         self.thresholds = cfg.thresholds.clone();

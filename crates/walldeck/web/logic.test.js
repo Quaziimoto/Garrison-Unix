@@ -1,5 +1,6 @@
 // Run: node --test crates/walldeck/web/
 "use strict";
+process.env.TZ = "America/New_York"; // the wall's timezone; makes day names stable
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const WD = require("./logic.js");
@@ -128,6 +129,8 @@ test("layout zones", () => {
   const full = WD.layout(["servers", "errors", "sports", "github", "news"]);
   assert.equal(full.areas, '"servers errors" "servers sports" "github news"');
   assert.equal(full.columns, "1.7fr 1fr");
+  assert.equal(full.rows, "1fr auto 0.55fr");
+  assert.equal(WD.layout(["servers", "sports"]).rows, "1fr");
   assert.equal(WD.layout(["servers", "news"]).areas, '"servers" "news"');
   assert.equal(WD.layout(["servers", "github", "news"]).areas, '"servers servers" "github news"');
   assert.equal(WD.layout(["news", "sports"]).areas, '"sports" "news"');
@@ -190,4 +193,74 @@ test("banner lists down hosts, longest first", () => {
 test("sparkPath", () => {
   assert.equal(WD.sparkPath([0, 100], 10, 20), "M0.0 20.0 L10.0 0.0");
   assert.equal(WD.sparkPath([5], 10, 20), "");
+});
+
+// --- sports ---------------------------------------------------------------
+// 2026-12-01 20:00 New York (Tuesday) = 2026-12-02T01:00Z
+const TUE_8PM = Date.UTC(2026, 11, 2, 1, 0) / 1000;
+
+function sideOf(short, ours, score = null, winner = null) {
+  return { name: short, short, logo: null, score, winner, ours };
+}
+function g(start, state, extra = {}) {
+  return { id: "x" + start, competition: "NFL", start, time_known: true, state, detail: null,
+    home: sideOf("CLE", true), away: sideOf("CIN", false), ...extra };
+}
+
+test("fmtWhen and countdown in the wall's timezone", () => {
+  assert.equal(WD.fmtWhen(TUE_8PM + 3600, TUE_8PM, true), "Today 9:00 PM");
+  assert.equal(WD.fmtWhen(TUE_8PM + 17 * 3600, TUE_8PM, true), "Tomorrow 1:00 PM");
+  assert.equal(WD.fmtWhen(TUE_8PM + 4 * 86400 + 17 * 3600, TUE_8PM, true), "Sun 1:00 PM");
+  assert.equal(WD.fmtWhen(TUE_8PM + 13 * 86400, TUE_8PM, true), "Dec 14 8:00 PM");
+  assert.equal(WD.fmtWhen(TUE_8PM + 114 * 86400, TUE_8PM, false), "Mar 25");
+  assert.equal(WD.countdown(TUE_8PM + 45 * 60, TUE_8PM), "in 45 min");
+  assert.equal(WD.countdown(TUE_8PM + 3 * 3600 + 720, TUE_8PM), "in 3 h 12 min");
+  assert.equal(WD.countdown(TUE_8PM + 4 * 86400, TUE_8PM), "in 4 days");
+  assert.equal(WD.countdown(TUE_8PM - 5, TUE_8PM), "starting");
+});
+
+test("team lines: live, won, lost, next away, off, nothing", () => {
+  const now = TUE_8PM;
+  const live = { name: "Cavs", short: "CLE", current: g(now - 100, "live", { detail: "Q3 - 4:12",
+    home: sideOf("CLE", true, "88"), away: sideOf("IND", false, "81") }) };
+  assert.deepEqual(
+    (({ kind, text, sub }) => ({ kind, text, sub }))(WD.teamLine(live, now)),
+    { kind: "live", text: "88–81 vs IND", sub: "Q3 - 4:12" });
+  const won = { name: "Spurs", current: g(now - 4 * 3600, "final", {
+    home: sideOf("TOT", true, "2", true), away: sideOf("FUL", false, "1", false) }) };
+  assert.equal(WD.teamLine(won, now).text, "W 2–1 vs FUL");
+  const lost = { name: "Cavs", current: g(now - 4 * 3600, "final", {
+    home: sideOf("MIA", false, "124", true), away: sideOf("CLE", true, "119", false) }) };
+  assert.equal(WD.teamLine(lost, now).text, "L 119–124 @ MIA");
+  assert.equal(WD.teamLine(lost, now).kind, "lost");
+  const away = { name: "Guardians", next: g(now + 114 * 86400, "scheduled", { time_known: false,
+    home: sideOf("CHC", false), away: sideOf("CLE", true) }) };
+  assert.deepEqual([WD.teamLine(away, now).text, WD.teamLine(away, now).sub], ["@ CHC", "Mar 25"]);
+  const off = { name: "Browns", next: g(now + 86400, "off", { detail: "Postponed" }) };
+  assert.deepEqual([WD.teamLine(off, now).kind, WD.teamLine(off, now).sub], ["off", "Postponed"]);
+  const none = { name: "Spirit", note: "Needs a free PandaScore token (PANDASCORE_TOKEN)" };
+  assert.equal(WD.teamLine(none, now).text, "Needs a free PandaScore token (PANDASCORE_TOKEN)");
+});
+
+test("featured: live beats soonest upcoming; nothing when empty", () => {
+  const now = TUE_8PM;
+  const a = { name: "A", next: g(now + 3 * 3600, "scheduled") };
+  const b = { name: "B", next: g(now + 3600, "scheduled") };
+  assert.equal(WD.featured([a, b], now).team.name, "B");
+  const c = { name: "C", current: g(now - 60, "live") };
+  assert.equal(WD.featured([a, b, c], now).kind, "live");
+  assert.equal(WD.featured([{ name: "D", note: "x" }], now), null);
+});
+
+test("sportsModel card and broken sources", () => {
+  const now = TUE_8PM;
+  const s = { sources: { "sports:A": { interval_secs: 3600, last_ok: now - 9000, last_error: "api.example answered HTTP 500" } },
+    sports: [{ name: "A", short: "CLE", next: g(now + 3600, "scheduled", { detail: "Bo3" }) }] };
+  const m = WD.sportsModel(s, now);
+  assert.equal(m.card.kind, "next");
+  assert.equal(m.card.when, "Today 9:00 PM");
+  assert.equal(m.card.countdown, "in 1 h");
+  assert.equal(m.card.detail, "Bo3");
+  assert.deepEqual(m.broken, ["A"]);
+  assert.equal(m.rows.length, 1);
 });

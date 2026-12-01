@@ -4,7 +4,7 @@ The homelab's wall TV: server health, errors from every machine, GitHub, sports 
 news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
 a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
 
-Status: phase 4, servers and errors from every machine. Sports, GitHub and news come next.
+Status: phase 5, servers, errors from every machine, and sports. GitHub and news come next.
 
 ## Try it on your own machine
 
@@ -58,6 +58,22 @@ walldeck ack <id>     walldeck mute <id>     walldeck unmute <id>
 Writes (ingest, check-ins, ack) need `Authorization: Bearer $WALLDECK_TOKEN` when
 `WALLDECK_TOKEN` is set on the server; with no token, only the same machine may write.
 
+## Sports
+
+Teams live in `[[sports.team]]` (see `walldeck.example.toml`): the next game for each,
+a live score while one is on, and the result for 12 hours. The soonest or live game gets
+the big card. Polled hourly, every minute around game time. Logos are cached next to the
+error database and served from `/logos/`, so the TV never loads anything from outside.
+
+- **NFL, NBA, MLB, NHL, soccer**: ESPN's public site API, no key. It is undocumented, so
+  if it changes only `crates/walldeck-core/src/sports/espn.rs` needs updating.
+  `cargo test -p walldeck-core live_espn -- --ignored --nocapture` checks it against the
+  real thing.
+- **Counter-Strike (Team Spirit)**: PandaScore. Make a free account at pandascore.co and
+  put `PANDASCORE_TOKEN=...` in `/etc/walldeck/env` (or export it for local runs). Without
+  it the team's line says a token is needed. The PandaScore parser is written from their
+  documentation and hasn't been checked against a live response yet.
+
 ## Commands
 
 | Command | Does |
@@ -83,6 +99,7 @@ See `walldeck.example.toml` for every option.
 | `POST /api/ingest` | `{host, source, message, level?}` from scripts (token) |
 | `POST /api/checkin/<job>[?status=fail]` | A job reporting in; body = failure message (token) |
 | `GET /admin` | Desk page to browse and acknowledge errors |
+| `GET /logos/<file>` | Cached team logos |
 
 ## Metrics over SSH
 

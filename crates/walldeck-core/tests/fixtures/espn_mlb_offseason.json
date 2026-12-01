@@ -1,0 +1,127 @@
+{
+ "team": {
+  "id": "5",
+  "abbreviation": "CLE",
+  "displayName": "Cleveland Guardians",
+  "color": "002b5c",
+  "logo": "https://a.espncdn.com/i/teamlogos/mlb/500/cle.png",
+  "logoDark": "https://a.espncdn.com/i/teamlogos/mlb/500-dark/cle.png"
+ },
+ "events": [
+  {
+   "id": "401893772",
+   "date": "2027-03-25T04:00Z",
+   "name": "Cleveland Guardians at Chicago Cubs",
+   "shortName": "CLE @ CHC",
+   "seasonType": {
+    "id": "2",
+    "type": 2,
+    "name": "Regular Season",
+    "abbreviation": "reg"
+   },
+   "timeValid": false,
+   "competitions": [
+    {
+     "id": "401893772",
+     "date": "2027-03-25T04:00Z",
+     "timeValid": false,
+     "neutralSite": false,
+     "boxscoreAvailable": false,
+     "ticketsAvailable": true,
+     "competitors": [
+      {
+       "id": "16",
+       "type": "team",
+       "order": 0,
+       "homeAway": "home",
+       "team": {
+        "id": "16",
+        "location": "Chicago",
+        "abbreviation": "CHC",
+        "displayName": "Chicago Cubs",
+        "shortDisplayName": "Cubs",
+        "logos": [
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/mlb/500/chc.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "default"
+          ],
+          "lastUpdated": "2024-07-01T17:48Z"
+         },
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/mlb/500-dark/chc.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "dark"
+          ],
+          "lastUpdated": "2024-07-01T17:49Z"
+         }
+        ]
+       }
+      },
+      {
+       "id": "5",
+       "type": "team",
+       "order": 1,
+       "homeAway": "away",
+       "team": {
+        "id": "5",
+        "location": "Cleveland",
+        "abbreviation": "CLE",
+        "displayName": "Cleveland Guardians",
+        "shortDisplayName": "Guardians",
+        "logos": [
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/mlb/500/cle.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "default"
+          ],
+          "lastUpdated": "2024-07-01T17:48Z"
+         },
+         {
+          "href": "https://a.espncdn.com/i/teamlogos/mlb/500-dark/cle.png",
+          "width": 500,
+          "height": 500,
+          "alt": "",
+          "rel": [
+           "full",
+           "dark"
+          ],
+          "lastUpdated": "2024-07-01T17:49Z"
+         }
+        ]
+       }
+      }
+     ],
+     "status": {
+      "clock": 0.0,
+      "displayClock": "0:00",
+      "period": 1,
+      "type": {
+       "id": "1",
+       "name": "STATUS_SCHEDULED",
+       "state": "pre",
+       "completed": false,
+       "description": "Scheduled",
+       "detail": "Scheduled",
+       "shortDetail": "TBD"
+      },
+      "halfInning": 0,
+      "periodPrefix": "Top"
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -69,11 +69,39 @@ pub fn router(app: App) -> Router {
         .route("/api/events", get(events))
         .route("/healthz", get(|| async { "ok" }))
         .route("/admin", get(|s| page(s, Path("admin.html".to_string()))))
+        .route("/logos/{file}", get(logo))
         .route("/api/errors", get(errors))
         .route("/api/errors/{id}/{action}", post(error_action))
         .route("/api/ingest", post(ingest))
         .route("/api/checkin/{name}", post(checkin))
         .with_state(app)
+}
+
+/// Cached team logos. Only names walldeck made are served, and SVGs can't run script.
+async fn logo(State(app): State<App>, Path(file): Path<String>) -> Response {
+    use walldeck_core::sports::logos;
+    let Some(dir) = app.hub.logo_dir() else {
+        return (StatusCode::NOT_FOUND, "no logos\n").into_response();
+    };
+    if !logos::is_safe_name(&file) {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+    }
+    match tokio::fs::read(dir.join(&file)).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, logos::content_type(&file)),
+                (header::CACHE_CONTROL, "public, max-age=604800"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; style-src 'unsafe-inline'",
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
+    }
 }
 
 /// Compare without stopping at the first difference.

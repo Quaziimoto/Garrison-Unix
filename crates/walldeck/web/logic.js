@@ -5,7 +5,7 @@
   const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "CHECKING" };
 
   /** Panels the page knows how to draw; later phases add to this. */
-  const IMPLEMENTED = ["servers", "errors"];
+  const IMPLEMENTED = ["servers", "errors", "sports"];
 
   /** Error rows that fit the panel; the rest are counted as "+N more". */
   const MAX_ERROR_ROWS = 6;
@@ -127,7 +127,11 @@
     return {
       areas: rows.map((r) => `"${r.join(" ")}"`).join(" "),
       columns: cols === 2 && right.length && has("servers") ? "1.7fr 1fr" : `repeat(${cols}, 1fr)`,
-      rows: [...Array(topRows).fill("1fr"), ...(bottom.length ? ["0.55fr"] : [])].join(" "),
+      // sports sizes to its content when it shares the right column; the rest share what's left
+      rows: [
+        ...rows.slice(0, topRows).map((r) => (r.includes("sports") && topRows > 1 ? "auto" : "1fr")),
+        ...(bottom.length ? ["0.55fr"] : []),
+      ].join(" "),
       shown,
     };
   }
@@ -210,9 +214,9 @@
   }
 
   /** The errors panel: rows to draw, how many more there are, and journal health. */
-  function errorsModel(state, now) {
+  function errorsModel(state, now, maxRows = MAX_ERROR_ROWS) {
     const view = state.errors || { active: [], active_count: 0 };
-    const rows = view.active.slice(0, MAX_ERROR_ROWS).map((g) => ({
+    const rows = view.active.slice(0, maxRows).map((g) => ({
       id: g.id,
       level: g.level,
       where: `${g.host} · ${g.source.replace(/^checkin:/, "check-in ")}`,
@@ -240,6 +244,104 @@
     return new Set(rows.map((r) => r.id).filter((id) => !prevIds.has(id)));
   }
 
+  const DAY = 86400;
+
+  /** Local midnight (unix seconds) of the day containing t. */
+  function dayStart(t) {
+    const d = new Date(t * 1000);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime() / 1000;
+  }
+
+  /** "Today 7:00 PM", "Tomorrow 1:00 PM", "Sun 1:00 PM", "Dec 14 3:00 PM"; date only when the time isn't known. */
+  function fmtWhen(start, now, timeKnown) {
+    const d = new Date(start * 1000);
+    const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    const days = Math.round((dayStart(start) - dayStart(now)) / DAY);
+    let day;
+    if (days === 0) day = "Today";
+    else if (days === 1) day = "Tomorrow";
+    else if (days > 1 && days < 7) day = d.toLocaleDateString("en-US", { weekday: "short" });
+    else day = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    return timeKnown ? `${day} ${time}` : day;
+  }
+
+  /** "in 45 min", "in 3 h 12 min", "in 4 days"; "starting" once the time has come. */
+  function countdown(start, now) {
+    const s = start - now;
+    if (s <= 0) return "starting";
+    if (s < 3600) return `in ${Math.max(1, Math.round(s / 60))} min`;
+    if (s < 2 * DAY) {
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+      return m ? `in ${h} h ${m} min` : `in ${h} h`;
+    }
+    return `in ${Math.round(s / DAY)} days`;
+  }
+
+  function ours(g) {
+    return g.away.ours ? g.away : g.home;
+  }
+  function theirs(g) {
+    return g.away.ours ? g.home : g.away;
+  }
+
+  /** One line per team: result, live score or next game. */
+  function teamLine(t, now) {
+    const base = { name: t.name, short: t.short, logo: t.logo };
+    const cur = t.current;
+    if (cur && cur.state === "live") {
+      const o = ours(cur), x = theirs(cur);
+      return { ...base, kind: "live", text: `${o.score ?? 0}–${x.score ?? 0} ${cur.away.ours ? "@" : "vs"} ${x.short}`, sub: cur.detail || "Live" };
+    }
+    if (cur && cur.state === "final") {
+      const o = ours(cur), x = theirs(cur);
+      const wl = o.winner === true ? "W" : x.winner === true ? "L" : "D";
+      return { ...base, kind: wl === "W" ? "won" : wl === "L" ? "lost" : "final", text: `${wl} ${o.score ?? ""}–${x.score ?? ""} ${cur.away.ours ? "@" : "vs"} ${x.short}`, sub: "Final" };
+    }
+    const n = t.next;
+    if (n) {
+      const x = theirs(n);
+      const off = n.state === "off";
+      return { ...base, kind: off ? "off" : "next", text: `${n.away.ours ? "@" : "vs"} ${x.short}`, sub: off ? (n.detail || "Postponed") : fmtWhen(n.start, now, n.time_known) };
+    }
+    return { ...base, kind: "none", text: t.note || "No games scheduled", sub: "" };
+  }
+
+  /** The big card: a live game first, else the soonest upcoming one. */
+  function featured(teams, now) {
+    const live = teams.filter((t) => t.current && t.current.state === "live").map((t) => ({ team: t, game: t.current }));
+    if (live.length) return { kind: "live", ...live[0] };
+    const next = teams
+      .filter((t) => t.next && t.next.state === "scheduled" && t.next.start + 3 * 3600 >= now)
+      .map((t) => ({ team: t, game: t.next }))
+      .sort((a, b) => a.game.start - b.game.start);
+    return next.length ? { kind: "next", ...next[0] } : null;
+  }
+
+  function sportsModel(state, now) {
+    const teams = state.sports || [];
+    const f = featured(teams, now);
+    let card = null;
+    if (f) {
+      const g = f.game;
+      card = {
+        kind: f.kind,
+        competition: g.competition,
+        home: g.home,
+        away: g.away,
+        joiner: "vs",
+        when: f.kind === "live" ? (g.detail || "Live") : fmtWhen(g.start, now, g.time_known),
+        countdown: f.kind === "live" ? null : (g.time_known ? countdown(g.start, now) : null),
+        detail: f.kind === "live" ? null : g.detail,
+      };
+    }
+    const broken = teams.filter((t) => {
+      const s = state.sources[`sports:${t.name}`];
+      return s && s.last_error && isStale(s, now);
+    });
+    return { card, rows: teams.map((t) => teamLine(t, now)), broken: broken.map((t) => t.name) };
+  }
+
   /** SVG path for a sparkline in a w×h box, 0 to 100 %. */
   function sparkPath(values, w, h) {
     if (!values || values.length < 2) return "";
@@ -256,6 +358,7 @@
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, isStale, summary,
     gridColumns, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
+    fmtWhen, countdown, teamLine, featured, sportsModel,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WD = api;

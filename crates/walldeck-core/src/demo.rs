@@ -67,7 +67,164 @@ fn role(sc: Scenario, name: &str) -> Role {
     }
 }
 
+fn demo_teams() -> Vec<crate::config::SportsTeam> {
+    use crate::config::{SportsProvider::*, SportsTeam};
+    let t = |name: &str, provider, id: &str| SportsTeam {
+        name: name.into(),
+        provider,
+        id: id.into(),
+        leagues: vec!["demo/demo".into()],
+    };
+    vec![
+        t("Cleveland Browns", Espn, "cle"),
+        t("Cleveland Cavaliers", Espn, "cle"),
+        t("Cleveland Guardians", Espn, "cle"),
+        t("Tottenham Hotspur", Espn, "367"),
+        t("Team Spirit", Pandascore, "team-spirit"),
+    ]
+}
+
+/// A busy sports evening: a live Cavs game, a Spurs result, Spirit in a few hours,
+/// Browns on Sunday and the Guardians in the off-season.
+fn demo_sports(now: u64) -> Vec<crate::sports::TeamView> {
+    use crate::sports::{Game, GameState, Side, TeamView};
+    let side =
+        |name: &str, short: &str, ours: bool, score: Option<&str>, winner: Option<bool>| Side {
+            name: name.into(),
+            short: short.into(),
+            logo_url: None,
+            logo: None,
+            score: score.map(str::to_string),
+            winner,
+            ours,
+        };
+    let hour = 3600;
+    let game =
+        |id: &str, comp: &str, start: u64, home: Side, away: Side, state, detail: Option<&str>| {
+            Game {
+                id: id.into(),
+                competition: comp.into(),
+                start,
+                time_known: true,
+                home,
+                away,
+                state,
+                detail: detail.map(str::to_string),
+            }
+        };
+    let view =
+        |name: &str, short: &str, current: Option<Game>, next: Option<Game>, note: Option<&str>| {
+            TeamView {
+                name: name.into(),
+                short: short.into(),
+                logo: None,
+                current,
+                next,
+                note: note.map(str::to_string),
+            }
+        };
+    // round future starts to the hour so the demo reads like a real schedule
+    let at = |h: u64| (now + h * hour) / hour * hour;
+    vec![
+        view(
+            "Cleveland Browns",
+            "CLE",
+            None,
+            Some(game(
+                "d1",
+                "NFL",
+                at(4 * 24 + 6),
+                side("Browns", "CLE", true, None, None),
+                side("Bengals", "CIN", false, None, None),
+                GameState::Scheduled,
+                None,
+            )),
+            None,
+        ),
+        view(
+            "Cleveland Cavaliers",
+            "CLE",
+            Some(game(
+                "d2",
+                "NBA",
+                now - 5000,
+                side("Cavaliers", "CLE", true, Some("88"), None),
+                side("Pacers", "IND", false, Some("81"), None),
+                GameState::Live,
+                Some("Q3 - 4:12"),
+            )),
+            Some(game(
+                "d3",
+                "NBA",
+                at(2 * 24),
+                side("Celtics", "BOS", false, None, None),
+                side("Cavaliers", "CLE", true, None, None),
+                GameState::Scheduled,
+                None,
+            )),
+            None,
+        ),
+        view(
+            "Cleveland Guardians",
+            "CLE",
+            None,
+            Some(Game {
+                time_known: false,
+                ..game(
+                    "d4",
+                    "MLB",
+                    at(114 * 24),
+                    side("Cubs", "CHC", false, None, None),
+                    side("Guardians", "CLE", true, None, None),
+                    GameState::Scheduled,
+                    None,
+                )
+            }),
+            None,
+        ),
+        view(
+            "Tottenham Hotspur",
+            "TOT",
+            Some(game(
+                "d5",
+                "Premier League",
+                now - 4 * hour,
+                side("Spurs", "TOT", true, Some("2"), Some(true)),
+                side("Fulham", "FUL", false, Some("1"), Some(false)),
+                GameState::Final,
+                Some("FT"),
+            )),
+            Some(game(
+                "d6",
+                "Premier League",
+                at(3 * 24 + 1),
+                side("Spurs", "TOT", true, None, None),
+                side("Arsenal", "ARS", false, None, None),
+                GameState::Scheduled,
+                None,
+            )),
+            None,
+        ),
+        view(
+            "Team Spirit",
+            "Spirit",
+            None,
+            Some(game(
+                "d7",
+                "PGL Major Singapore 2026",
+                at(3),
+                side("Team Spirit", "Spirit", true, None, None),
+                side("Natus Vincere", "NAVI", false, None, None),
+                GameState::Scheduled,
+                Some("Bo3"),
+            )),
+            None,
+        ),
+    ]
+}
+
 pub fn config(mut base: Config, sc: Scenario) -> Config {
+    base.sports.teams = demo_teams();
     base.hosts = names(sc)
         .into_iter()
         .map(|name| Host {
@@ -158,6 +315,15 @@ fn seed_errors(hub: &Hub, sc: Scenario, now: u64) {
 /// One demo tick at `t` seconds since start.
 pub fn tick(hub: &Hub, sc: Scenario, t: f64) {
     let now = now_unix();
+    if hub
+        .snapshot()
+        .sports
+        .iter()
+        .all(|v| v.current.is_none() && v.next.is_none())
+    {
+        let views = demo_sports(now);
+        hub.update(|s| s.sports = views);
+    }
     if sc != Scenario::Calm {
         if hub.groups(true, 1).is_empty() {
             seed_errors(hub, sc, now);
@@ -297,6 +463,14 @@ mod tests {
         assert!(s.hosts.iter().all(|h| h.status == Status::Ok));
         assert_eq!(s.overall, Status::Ok);
         assert_eq!(s.errors.active_count, 0);
+        assert_eq!(s.sports.len(), 5);
+        assert!(
+            s.sports[1]
+                .current
+                .as_ref()
+                .is_some_and(|g| g.state == crate::sports::GameState::Live)
+        );
+        assert!(s.sources.contains_key("sports:Team Spirit"));
         assert_eq!(s.hosts[0].cpu_history.len(), 2);
     }
 
