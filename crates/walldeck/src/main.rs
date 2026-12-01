@@ -195,7 +195,7 @@ async fn main() -> anyhow::Result<()> {
                 tokio::spawn(demo::run(hub.clone(), sc));
             } else {
                 tracing::info!("config {}", path.display());
-                tokio::spawn(hub::run(hub.clone(), path));
+                tokio::spawn(walldeck_core::collect::run(hub.clone(), path));
             }
             let listener = tokio::net::TcpListener::bind(&listen)
                 .await
