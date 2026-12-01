@@ -1,0 +1,220 @@
+// walldeck TV page: pure functions (no DOM), shared by app.js and the Node tests.
+"use strict";
+
+(function (root) {
+  const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "CHECKING" };
+
+  /** Panels the page knows how to draw; later phases add to this. */
+  const IMPLEMENTED = ["servers"];
+
+  /** The page treats walldeck as gone after this long without any event (pings come every 10 s). */
+  const OFFLINE_AFTER_MS = 25000;
+
+  function plural(n, word) {
+    return `${n} ${word}${n === 1 ? "" : "s"}`;
+  }
+
+  /** "12 s ago", "4 min ago", "2 h 5 min ago". */
+  function fmtAgo(secs) {
+    if (secs == null || !isFinite(secs)) return "never";
+    const s = Math.max(0, Math.round(secs));
+    if (s < 60) return `${s} s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    const h = Math.floor(s / 3600);
+    if (h >= 48) return `${Math.floor(h / 24)} days ago`;
+    return `${h} h ${Math.floor((s % 3600) / 60)} min ago`;
+  }
+
+  /** "45 s", "17 min", "3 h 4 min", "2 d 1 h". */
+  function fmtDuration(secs) {
+    const s = Math.max(0, Math.round(secs));
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+    return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+  }
+
+  /** "3d 4h" style uptime. */
+  function fmtUptime(secs) {
+    const d = Math.floor(secs / 86400);
+    const h = Math.floor((secs % 86400) / 3600);
+    if (d > 0) return `${d}d ${h}h`;
+    return `${h}h ${Math.floor((secs % 3600) / 60)}m`;
+  }
+
+  /** "4:57 PM" or "16:57", following the TV's locale. */
+  function fmtClock(unix) {
+    return new Date(unix * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+
+  function fmtMs(ms) {
+    if (ms < 0.1) return "<0.1 ms";
+    return ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`;
+  }
+
+  function isStale(src, now) {
+    if (!src || src.last_ok == null) return true;
+    return now - src.last_ok > src.interval_secs * 2;
+  }
+
+  /** Top bar: one level and one line of text. */
+  function summary(state, now, connected) {
+    if (!state) return { level: "unknown", text: "Connecting to walldeck…" };
+    if (!connected) return { level: "stale", text: "No data from walldeck" };
+    const hosts = state.hosts;
+    if (!hosts.length) return { level: "unknown", text: "No hosts configured" };
+    const down = hosts.filter((h) => h.status === "down").length;
+    const warn = hosts.filter((h) => h.status === "warn").length;
+    const stale = hosts.filter((h) => isStale(state.sources[`checks:${h.name}`], now)).length;
+    const parts = [];
+    if (down) parts.push(`${down} down`);
+    if (warn) parts.push(plural(warn, "warning"));
+    if (stale) parts.push(`${stale} stale`);
+    if (down) return { level: "down", text: parts.join(" · ") };
+    if (warn || stale) return { level: "warn", text: parts.join(" · ") };
+    if (hosts.every((h) => h.status === "unknown")) return { level: "unknown", text: "Checking…" };
+    return { level: "ok", text: "All systems normal" };
+  }
+
+  /** Columns for n server tiles, so they fill the panel without scrolling. */
+  function gridColumns(n) {
+    if (n <= 1) return 1;
+    if (n <= 4) return 2;
+    if (n <= 9) return 3;
+    if (n <= 12) return 4;
+    return 5;
+  }
+
+  /**
+   * CSS grid for the panels to show. Fixed zones from the plan: servers on the left,
+   * errors and sports stacked on the right, GitHub and news along the bottom.
+   */
+  function layout(panels) {
+    const has = (p) => panels.includes(p);
+    const right = ["errors", "sports"].filter(has);
+    const bottom = ["github", "news"].filter(has);
+    const rows = [];
+    let cols;
+    if (has("servers") && right.length) {
+      cols = 2;
+      for (const r of right) rows.push(["servers", r]);
+    } else if (has("servers")) {
+      cols = bottom.length > 1 ? 2 : 1;
+      rows.push(Array(cols).fill("servers"));
+    } else if (right.length) {
+      cols = Math.max(right.length, bottom.length, 1);
+      rows.push(right.length === cols ? right : Array(cols).fill(right[0]));
+    } else {
+      cols = Math.max(bottom.length, 1);
+    }
+    const topRows = rows.length;
+    if (bottom.length) {
+      rows.push(bottom.length === cols ? bottom : Array(cols).fill(bottom[0]));
+    }
+    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [] };
+    const shown = [...new Set(rows.flat())];
+    return {
+      areas: rows.map((r) => `"${r.join(" ")}"`).join(" "),
+      columns: cols === 2 && right.length && has("servers") ? "1.7fr 1fr" : `repeat(${cols}, 1fr)`,
+      rows: [...Array(topRows).fill("1fr"), ...(bottom.length ? ["0.55fr"] : [])].join(" "),
+      shown,
+    };
+  }
+
+  function level(pct, warnAt) {
+    if (pct >= warnAt) return "warn";
+    return "normal";
+  }
+
+  /** Everything one server tile shows, decided without touching the DOM. */
+  function tileModel(host, state, now) {
+    const checks = state.sources[`checks:${host.name}`];
+    const metricsSrc = state.sources[`metrics:${host.name}`];
+    const stale = isStale(checks, now);
+    const t = state.thresholds || { disk_warn_pct: 85, mem_warn_pct: 90, cpu_warn_pct: 95 };
+    const m = {
+      name: host.name,
+      status: host.status,
+      word: WORD[host.status] || host.status.toUpperCase(),
+      stale,
+      reason: null,
+      meters: [],
+      spark: host.cpu_history || [],
+      note: null,
+      footer: "",
+    };
+    if (host.status === "down") {
+      const dur = host.down_since ? fmtDuration(now - host.down_since) : null;
+      m.reason = dur ? `Down for ${dur}` : "Down";
+      m.note = host.reason ? host.reason.replace(/^unreachable: /, "") : null;
+    } else if (host.status === "warn" && host.failed_rounds > 0) {
+      // every check failed, but not for long enough to call it down yet
+      m.reason = `Not answering (${host.failed_rounds} of ${state.down_after} before down)`;
+    } else if (host.status === "warn") {
+      m.reason = host.reason;
+    }
+    const mx = host.metrics;
+    if (mx && host.status !== "down") {
+      if (mx.cpu_pct != null) {
+        m.meters.push({ label: "CPU", pct: mx.cpu_pct, level: level(mx.cpu_pct, t.cpu_warn_pct) });
+      }
+      m.meters.push({ label: "RAM", pct: mx.mem_pct, level: level(mx.mem_pct, t.mem_warn_pct) });
+      const disk = mx.disks.reduce((a, d) => (a && a.used_pct >= d.used_pct ? a : d), null);
+      if (disk) {
+        m.meters.push({
+          label: disk.mount === "/" ? "Disk" : `Disk ${disk.mount}`,
+          pct: disk.used_pct,
+          level: level(disk.used_pct, t.disk_warn_pct),
+        });
+      }
+    }
+    if (!mx && metricsSrc && metricsSrc.last_error && host.status !== "down") {
+      m.note = `Stats unavailable: ${metricsSrc.last_error}`;
+    }
+    if (stale) {
+      m.footer = checks && checks.last_ok != null
+        ? `No data since ${fmtClock(checks.last_ok)}`
+        : "No data yet";
+    } else {
+      const ping = (host.checks || []).find((c) => c.name === "ping" && c.ok);
+      const bits = [];
+      if (ping && ping.latency_ms != null) bits.push(`ping ${fmtMs(ping.latency_ms)}`);
+      if (mx && host.status !== "down") bits.push(`up ${fmtUptime(mx.uptime_secs)}`);
+      const newest = Math.max(checks.last_ok || 0, (metricsSrc && metricsSrc.last_ok) || 0);
+      bits.push(host.status === "down" ? `checked ${fmtAgo(now - newest)}` : fmtAgo(now - newest));
+      m.footer = bits.join(" · ");
+    }
+    return m;
+  }
+
+  /** Down hosts for the red banner, longest-down first. */
+  function banner(state, now) {
+    return state.hosts
+      .filter((h) => h.status === "down")
+      .sort((a, b) => (a.down_since || now) - (b.down_since || now))
+      .map((h) => ({
+        name: h.name,
+        text: h.down_since ? `down for ${fmtDuration(now - h.down_since)}` : "down",
+      }));
+  }
+
+  /** SVG path for a sparkline in a w×h box, 0 to 100 %. */
+  function sparkPath(values, w, h) {
+    if (!values || values.length < 2) return "";
+    const step = w / (values.length - 1);
+    return values
+      .map((v, i) => {
+        const y = h - (Math.min(100, Math.max(0, v)) / 100) * h;
+        return `${i ? "L" : "M"}${(i * step).toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(" ");
+  }
+
+  const api = {
+    WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
+    fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, isStale, summary,
+    gridColumns, layout, tileModel, banner, sparkPath,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.WD = api;
+})(typeof window !== "undefined" ? window : globalThis);

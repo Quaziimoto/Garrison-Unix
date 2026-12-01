@@ -297,6 +297,14 @@ mod tests {
     }
 
     #[test]
+    fn default_down_detection_is_under_90_seconds() {
+        // the plan's promise: a downed host turns red within 90 s
+        let i = Intervals::default();
+        let check_timeout = 5;
+        assert!(i.checks_seconds * u64::from(i.down_after) + check_timeout <= 90);
+    }
+
+    #[test]
     fn bad_listen_address() {
         assert!(parse("[server]\nlisten = \"pi:80\"\n").is_err());
     }

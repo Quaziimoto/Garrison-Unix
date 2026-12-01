@@ -25,9 +25,9 @@ struct Cli {
 enum Cmd {
     /// Run the collectors and serve the API and TV page.
     Serve {
-        /// Made-up hosts instead of real checks, for working on the page anywhere.
-        #[arg(long)]
-        demo: bool,
+        /// Made-up hosts instead of real checks: mixed (default), calm or many.
+        #[arg(long, num_args = 0..=1, default_missing_value = "mixed", value_name = "SCENARIO")]
+        demo: Option<demo::Scenario>,
         /// Override server.listen, e.g. 0.0.0.0:8080.
         #[arg(long)]
         listen: Option<String>,
@@ -81,16 +81,20 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Serve {
-            demo: is_demo,
+            demo: scenario,
             listen,
             web_dir,
         } => {
             let cfg = Config::load(&path).map_err(anyhow::Error::from)?;
             let listen = listen.unwrap_or_else(|| cfg.server.listen.clone());
-            let cfg = if is_demo { demo::config(cfg) } else { cfg };
-            let hub = hub::Hub::new(cfg, is_demo);
-            if is_demo {
-                tokio::spawn(demo::run(hub.clone()));
+            let cfg = match scenario {
+                Some(sc) => demo::config(cfg, sc),
+                None => cfg,
+            };
+            let hub = hub::Hub::new(cfg, scenario.is_some());
+            if let Some(sc) = scenario {
+                tracing::info!("demo data: {sc:?}");
+                tokio::spawn(demo::run(hub.clone(), sc));
             } else {
                 tracing::info!("config {}", path.display());
                 tokio::spawn(hub::run(hub.clone(), path));

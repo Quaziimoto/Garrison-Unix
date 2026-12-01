@@ -73,7 +73,7 @@ pub async fn tcp(address: &str, port: u16, timeout: Duration) -> CheckResult {
     let start = Instant::now();
     match tokio::time::timeout(timeout, tokio::net::TcpStream::connect((address, port))).await {
         Err(_) => CheckResult::fail(name, "timed out"),
-        Ok(Err(e)) => CheckResult::fail(name, e.to_string()),
+        Ok(Err(e)) => CheckResult::fail(name, io_message(&e)),
         Ok(Ok(_)) => CheckResult::ok(name, start.elapsed().as_secs_f64() * 1000.0),
     }
 }
@@ -88,6 +88,15 @@ pub async fn http(client: &reqwest::Client, url: &str, timeout: Duration) -> Che
             CheckResult::ok(name, start.elapsed().as_secs_f64() * 1000.0)
         }
         Ok(r) => CheckResult::fail(name, format!("HTTP {}", r.status().as_u16())),
+    }
+}
+
+/// "Connection refused" rather than "Connection refused (os error 111)".
+fn io_message(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.find(" (os error ") {
+        Some(i) => s[..i].to_string(),
+        None => s,
     }
 }
 
@@ -131,6 +140,7 @@ mod tests {
         let r = tcp("127.0.0.1", port, Duration::from_secs(2)).await;
         assert!(!r.ok);
         assert_eq!(r.name, format!("tcp {port}"));
+        assert_eq!(r.detail.as_deref(), Some("Connection refused"));
     }
 
     #[tokio::test]

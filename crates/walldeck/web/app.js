@@ -1,33 +1,26 @@
-// walldeck TV page (phase 2 view: servers only). Renders whatever /api/events sends.
+// walldeck TV page: draws whatever /api/events says. Decisions live in logic.js.
 "use strict";
 
-const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "…" };
+const ICONS = {
+  ok: '<circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5"/>',
+  warn: '<path d="M12 3.5L22 20.5H2z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.6" r=".6" fill="currentColor"/>',
+  down: '<path d="M8 2.8h8l5.2 5.2v8L16 21.2H8L2.8 16V8z"/><path d="M9 9l6 6M15 9l-6 6"/>',
+  unknown: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3 2"/>',
+  stale: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3 2"/>',
+};
+
+function icon(kind) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[kind] || ICONS.unknown}</svg>`;
+}
+
 let state = null;
-let lastMessage = 0;
-// Server clock minus ours, so ages are right even if the TV box's clock drifts.
-let skew = 0;
+let lastEventMs = 0;
+let skew = 0; // server clock minus ours, seconds
+let startedAt = null;
 
 const $ = (id) => document.getElementById(id);
-const nowUnix = () => Date.now() / 1000 + skew;
-
-function ago(t) {
-  if (t == null) return "never";
-  const s = Math.max(0, Math.round(nowUnix() - t));
-  if (s < 60) return `${s} s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min ago`;
-}
-
-function since(t) {
-  const s = Math.max(0, Math.round(nowUnix() - t));
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
-  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
-}
-
-function isStale(src) {
-  if (!src || src.last_ok == null) return true;
-  return nowUnix() - src.last_ok > src.interval_secs * 2;
-}
+const now = () => Date.now() / 1000 + skew;
+const connected = () => Date.now() - lastEventMs < WD.OFFLINE_AFTER_MS;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -37,95 +30,132 @@ function el(tag, cls, text) {
 }
 
 function renderBar() {
-  const bar = $("bar");
-  const connected = Date.now() - lastMessage < 40000;
-  document.body.classList.toggle("disconnected", !connected);
-  if (!state || !connected) {
-    bar.className = "bar";
-    $("overall-dot").className = "dot";
-    $("headline").textContent = state ? "No data from walldeck" : "Connecting…";
-    $("updated").textContent = state ? `last update ${ago(state.generated_at)}` : "";
-    return;
-  }
-  const hosts = state.hosts;
-  const down = hosts.filter((h) => h.status === "down").length;
-  const warn = hosts.filter((h) => h.status === "warn").length;
-  bar.className = `bar ${state.overall}`;
-  $("overall-dot").className = `dot ${state.overall}`;
-  let text = "All systems normal";
-  if (!hosts.length) text = "No hosts configured";
-  else if (down) text = `${down} down` + (warn ? `, ${warn} warning${warn > 1 ? "s" : ""}` : "");
-  else if (warn) text = `${warn} warning${warn > 1 ? "s" : ""}`;
-  else if (state.overall === "unknown") text = "Checking…";
-  $("headline").textContent = text;
-  $("updated").textContent = `updated ${ago(state.generated_at)}`;
-  $("demo").hidden = !state.demo;
+  const sum = WD.summary(state, now(), connected());
+  $("bar").className = `bar ${sum.level}`;
+  $("sum-icon").innerHTML = icon(sum.level === "stale" ? "stale" : sum.level);
+  $("sum-text").textContent = sum.text;
+  $("demo").hidden = !(state && state.demo);
+
+  const d = new Date();
+  $("clock").textContent = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  $("date").textContent = d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+
+  const off = !!state && !connected();
+  $("offline").hidden = !off;
+  if (off) $("offline-head").textContent = `No data from walldeck since ${WD.fmtClock(lastEventMs / 1000 + skew)}`;
+
+  $("title").textContent = state ? `${state.title} · walldeck ${state.version}` : "walldeck";
+  $("heartbeat").textContent = state ? `updated ${WD.fmtAgo(now() - state.generated_at)}` : "";
+
   const ce = $("config-error");
-  ce.hidden = !state.config_error;
-  ce.textContent = state.config_error ? `Config not reloaded: ${state.config_error}` : "";
+  ce.hidden = !(state && state.config_error);
+  ce.textContent = state && state.config_error ? `walldeck.toml not reloaded, still using the last good one:\n${state.config_error}` : "";
 }
 
-function renderTiles() {
-  const box = $("tiles");
-  box.replaceChildren();
-  if (!state) return;
-  for (const h of state.hosts) {
-    const checks = state.sources[`checks:${h.name}`];
-    const metrics = state.sources[`metrics:${h.name}`];
-    const stale = isStale(checks);
-    const t = el("div", `tile ${h.status}${stale ? " stale-hatch" : ""}`);
-    const top = el("div", "top");
-    top.append(el("span", `dot ${h.status}`), el("span", "name", h.name), el("span", "word", WORD[h.status]));
-    t.append(top);
-    if (h.status === "down" && h.down_since) {
-      t.append(el("div", "reason", `Down for ${since(h.down_since)} · ${h.reason || ""}`));
-    } else if (h.reason) {
-      t.append(el("div", "reason", h.reason));
-    }
-    const m = h.metrics;
-    if (m) {
-      const stats = el("div", "stats");
-      const stat = (label, v) => {
-        const s = el("span");
-        s.append(`${label} `, el("b", null, v));
-        stats.append(s);
-      };
-      stat("CPU", m.cpu_pct == null ? "…" : `${Math.round(m.cpu_pct)}%`);
-      stat("RAM", `${Math.round(m.mem_pct)}%`);
-      const root = m.disks.find((d) => d.mount === "/") || m.disks[0];
-      if (root) stat("Disk", `${Math.round(root.used_pct)}%`);
-      t.append(stats);
-    }
-    const ageSrc = metrics && metrics.last_ok != null ? metrics : checks;
-    const age = el("div", `age${stale ? " stale" : ""}`,
-      stale ? `stale · no data since ${checks && checks.last_ok ? ago(checks.last_ok) : "start"}` : ago(ageSrc && ageSrc.last_ok));
-    t.append(age);
-    box.append(t);
+function renderBanner() {
+  const items = state ? WD.banner(state, now()) : [];
+  const b = $("banner");
+  b.hidden = !items.length;
+  b.replaceChildren(...items.map((i) => {
+    const row = el("div", "b-item");
+    row.innerHTML = icon("down");
+    const strong = el("b", null, i.name);
+    row.append(strong, ` ${i.text}`);
+    return row;
+  }));
+}
+
+function meterRow(box, m, spark) {
+  const lvl = m.level === "warn" ? " meter-warn" : "";
+  box.append(el("span", `m-label${lvl}`, m.label));
+  if (spark && spark.length > 1) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", `m-spark${lvl}`);
+    svg.setAttribute("viewBox", "0 0 100 30");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", WD.sparkPath(spark, 100, 30));
+    svg.append(p);
+    box.append(svg);
+  } else {
+    const bar = el("span", `m-bar${lvl}`);
+    const fill = el("i");
+    fill.style.width = `${Math.min(100, Math.max(0, m.pct)).toFixed(1)}%`;
+    bar.append(fill);
+    box.append(bar);
   }
+  box.append(el("span", `m-val${lvl}`, `${Math.round(m.pct)}%`));
+}
+
+function serversPanel() {
+  const p = el("section", "panel");
+  p.style.gridArea = "servers";
+  const head = el("div", "panel-head");
+  head.append(el("h2", null, "Servers"), el("span", "aside", `${state.hosts.length} hosts`));
+  const tiles = el("div", "tiles");
+  const cols = WD.gridColumns(state.hosts.length);
+  tiles.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  if (state.hosts.length > 9) tiles.classList.add("dense");
+  for (const h of state.hosts) {
+    const m = WD.tileModel(h, state, now());
+    const t = el("div", `tile ${m.status}${m.stale ? " stale" : ""}`);
+    const head2 = el("div", "t-head");
+    head2.innerHTML = icon(m.stale ? "stale" : m.status);
+    head2.append(el("span", "t-name", m.name), el("span", "t-word", m.stale ? "STALE" : m.word));
+    t.append(head2);
+    if (m.reason) t.append(el("div", "t-reason", m.reason));
+    if (m.note) t.append(el("div", "t-note", m.note));
+    if (m.meters.length) {
+      const box = el("div", "t-meters");
+      for (const meter of m.meters) meterRow(box, meter, meter.label === "CPU" ? m.spark : null);
+      t.append(box);
+    }
+    t.append(el("div", "t-foot", m.footer));
+    tiles.append(t);
+  }
+  p.append(head, tiles);
+  return p;
+}
+
+const PANELS = { servers: serversPanel };
+
+function renderGrid() {
+  const grid = $("grid");
+  if (!state) return grid.replaceChildren();
+  const want = state.panels.filter((p) => WD.IMPLEMENTED.includes(p));
+  const lay = WD.layout(want);
+  grid.style.gridTemplateAreas = lay.areas;
+  grid.style.gridTemplateColumns = lay.columns;
+  grid.style.gridTemplateRows = lay.rows;
+  grid.replaceChildren(...lay.shown.map((name) => PANELS[name]()));
 }
 
 function render() {
   renderBar();
-  renderTiles();
-}
-
-function tickClock() {
-  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  renderBanner();
+  renderGrid();
 }
 
 function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("state", (e) => {
-    state = JSON.parse(e.data);
-    lastMessage = Date.now();
+    const next = JSON.parse(e.data);
+    // walldeck restarted (maybe upgraded): load the new page code
+    if (startedAt !== null && next.started_at !== startedAt) return location.reload();
+    startedAt = next.started_at;
+    state = next;
+    lastEventMs = Date.now();
     skew = state.generated_at - Date.now() / 1000;
     render();
   });
-  // EventSource reconnects by itself; keep the page honest meanwhile.
-  es.onerror = () => renderBar();
+  es.addEventListener("ping", (e) => {
+    lastEventMs = Date.now();
+    skew = Number(e.data) - Date.now() / 1000;
+  });
+  // EventSource reconnects by itself; the offline overlay covers the gap.
 }
 
 connect();
-tickClock();
-setInterval(tickClock, 1000);
+render();
 setInterval(render, 1000);

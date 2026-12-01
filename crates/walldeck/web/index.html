@@ -2,26 +2,40 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=1920, initial-scale=1">
 <title>walldeck</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="bar" id="bar">
-  <span class="dot" id="overall-dot"></span>
-  <span class="headline" id="headline">Connecting…</span>
-  <span class="spacer"></span>
-  <span class="badge" id="demo" hidden>DEMO DATA</span>
-  <span class="meta" id="updated"></span>
-  <span class="clock" id="clock"></span>
-</header>
-<div class="config-error" id="config-error" hidden></div>
-<main>
-  <section class="panel" id="servers">
-    <h2>Servers</h2>
-    <div class="tiles" id="tiles"></div>
-  </section>
-</main>
+<div id="screen">
+  <header class="bar" id="bar">
+    <div class="summary">
+      <span class="icon" id="sum-icon"></span>
+      <span class="sum-text" id="sum-text">Connecting to walldeck…</span>
+    </div>
+    <div class="when">
+      <span class="badge" id="demo" hidden>DEMO DATA</span>
+      <div>
+        <div class="clock" id="clock">--:--</div>
+        <div class="date" id="date"></div>
+      </div>
+    </div>
+  </header>
+  <div class="banner" id="banner" hidden></div>
+  <div class="config-error" id="config-error" hidden></div>
+  <main class="grid" id="grid"></main>
+  <footer class="foot">
+    <span id="title"></span>
+    <span id="heartbeat"></span>
+  </footer>
+</div>
+<div class="offline" id="offline" hidden>
+  <div class="offline-box">
+    <div class="offline-head" id="offline-head">No data from walldeck</div>
+    <div>Reconnecting by itself. If this stays, check the walldeck service.</div>
+  </div>
+</div>
+<script src="logic.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

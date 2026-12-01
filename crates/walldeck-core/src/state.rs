@@ -121,6 +121,8 @@ pub struct HostState {
     /// Failed check rounds in a row (every check failed).
     pub failed_rounds: u32,
     pub down_since: Option<u64>,
+    /// Recent CPU readings, oldest first, for the sparkline.
+    pub cpu_history: Vec<f32>,
     #[serde(skip)]
     pub last_snapshot: Option<Snapshot>,
 }
@@ -136,6 +138,7 @@ impl HostState {
             metrics: None,
             failed_rounds: 0,
             down_since: None,
+            cpu_history: Vec::new(),
             last_snapshot: None,
         }
     }
@@ -156,8 +159,22 @@ impl HostState {
     }
 
     pub fn record_snapshot(&mut self, s: Snapshot) {
-        self.metrics = Some(HostMetrics::from_snapshot(self.last_snapshot.as_ref(), &s));
+        let m = HostMetrics::from_snapshot(self.last_snapshot.as_ref(), &s);
+        if let Some(c) = m.cpu_pct {
+            push_capped(&mut self.cpu_history, c);
+        }
+        self.metrics = Some(m);
         self.last_snapshot = Some(s);
+    }
+}
+
+/// How many readings a sparkline keeps (15 min at the default 30 s).
+pub const HISTORY_LEN: usize = 30;
+
+pub fn push_capped(v: &mut Vec<f32>, x: f32) {
+    v.push(x);
+    if v.len() > HISTORY_LEN {
+        v.drain(..v.len() - HISTORY_LEN);
     }
 }
 
@@ -221,6 +238,10 @@ pub struct State {
     pub sources: BTreeMap<String, SourceHealth>,
     /// Set while `walldeck.toml` has a mistake; the last good config keeps running.
     pub config_error: Option<String>,
+    /// So the page colours meters the same way `evaluate` decides warnings.
+    pub thresholds: Thresholds,
+    /// A host is down after this many failed rounds; the page shows "n of N failed".
+    pub down_after: u32,
 }
 
 impl State {
@@ -237,6 +258,8 @@ impl State {
             hosts: Vec::new(),
             sources: BTreeMap::new(),
             config_error: None,
+            thresholds: cfg.thresholds.clone(),
+            down_after: cfg.intervals.down_after,
         };
         s.apply_config(cfg);
         s
@@ -275,6 +298,8 @@ impl State {
         }
         self.title = cfg.display.title.clone();
         self.panels = cfg.display.panels.clone();
+        self.thresholds = cfg.thresholds.clone();
+        self.down_after = cfg.intervals.down_after;
         self.config_error = None;
         self.refresh(cfg);
     }
@@ -379,6 +404,16 @@ mod tests {
         let (s, why) = evaluate(&h, 3, &t());
         assert_eq!(s, Status::Warn);
         assert_eq!(why.as_deref(), Some("disk / at 91%, memory at 95%"));
+    }
+
+    #[test]
+    fn cpu_history_is_capped() {
+        let mut v = Vec::new();
+        for i in 0..(HISTORY_LEN + 5) {
+            push_capped(&mut v, i as f32);
+        }
+        assert_eq!(v.len(), HISTORY_LEN);
+        assert_eq!(v[0], 5.0);
     }
 
     #[test]

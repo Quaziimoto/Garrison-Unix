@@ -4,15 +4,16 @@ The homelab's wall TV: server health, errors from every machine, GitHub, sports 
 news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
 a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
 
-Status: phase 2, servers only.
+Status: phase 3, the TV page for servers. Errors, sports, GitHub and news come next.
 
 ## Try it on your own machine
 
 Needs Rust (stable, 1.88+). No Pi or other servers required.
 
 ```sh
-# Made-up hosts, including a warning and a down host
+# Made-up hosts: a warning, a down host, stale data and failing SSH stats
 cargo run -p walldeck -- serve --demo --web-dir crates/walldeck/web
+# ...or everything fine (--demo calm), or a full 12-host grid (--demo many)
 
 # Real checks against this machine (and two deliberately broken hosts)
 cargo run -p walldeck -- serve --config walldeck.dev.toml --web-dir crates/walldeck/web
@@ -22,13 +23,21 @@ Open <http://127.0.0.1:8080/tv/>. With `--web-dir`, edits to `crates/walldeck/we
 show on a browser reload without rebuilding. Edits to the config file apply within
 2 seconds; a mistake keeps the last good config running and shows a red line on the page.
 
-Press F11 in the browser for a fullscreen, TV-like view.
+For a TV-like view, open it fullscreen at 1920×1080 (F11), or
+`firefox --kiosk http://127.0.0.1:8080/tv/`.
+
+## Tests
+
+```sh
+cargo test                                  # Rust: config, checks, state rules, API
+node --test crates/walldeck/web/*.test.js   # page logic: summaries, tiles, layout
+```
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
-| `walldeck serve [--demo] [--listen ADDR] [--web-dir DIR]` | Run collectors and serve the page and API |
+| `walldeck serve [--demo [calm\|mixed\|many]] [--listen ADDR] [--web-dir DIR]` | Run collectors and serve the page and API |
 | `walldeck check-config` | Check the config and list mistakes |
 | `walldeck init [--force]` | Write the example config |
 
@@ -40,7 +49,7 @@ See `walldeck.example.toml` for every option.
 | Endpoint | |
 | --- | --- |
 | `GET /api/state` | The whole state as JSON |
-| `GET /api/events` | Server-Sent Events: `state` on connect and after every change |
+| `GET /api/events` | Server-Sent Events: `state` on connect and after every change, `ping` every 10 s |
 | `GET /tv/` | The TV page |
 | `GET /healthz` | `ok` |
 
@@ -62,6 +71,20 @@ sudo cp deploy/walldeck.service /etc/systemd/system/ && sudo systemctl enable --
 ```
 
 For SSH metrics, the `walldeck` user needs its own key in `/var/lib/walldeck/.ssh/`.
+
+Then the kiosk, so the TV boots straight into the page (Chromium inside `cage`, untested
+on the Pi so far):
+
+```sh
+sudo apt install cage chromium fonts-noto-core
+sudo useradd --create-home --groups video,render,input kiosk
+sudo install -m 755 deploy/kiosk.sh /usr/local/bin/walldeck-kiosk
+sudo install -m 644 deploy/pam-cage /etc/pam.d/cage
+sudo cp deploy/walldeck-kiosk.service /etc/systemd/system/
+sudo systemctl set-default graphical.target && sudo systemctl enable --now walldeck-kiosk
+```
+
+The page reloads itself when walldeck restarts, so an upgrade needs no touch on the TV.
 
 ## Layout
 

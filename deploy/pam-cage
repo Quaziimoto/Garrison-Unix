@@ -1,0 +1,5 @@
+# /etc/pam.d/cage: lets systemd start a logind session for the kiosk user.
+auth           required        pam_unix.so nullok
+account        required        pam_unix.so
+session        required        pam_unix.so
+session        required        pam_systemd.so

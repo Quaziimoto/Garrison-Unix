@@ -6,8 +6,9 @@ use walldeck_core::config::Config;
 use walldeck_core::{demo, hub::Hub};
 
 async fn start(web_dir: Option<std::path::PathBuf>) -> String {
-    let hub = Hub::new(demo::config(Config::default()), true);
-    demo::tick(&hub, 0.0);
+    let sc = demo::Scenario::Mixed;
+    let hub = Hub::new(demo::config(Config::default(), sc), true);
+    demo::tick(&hub, sc, 0.0);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, router(App { hub, web_dir })).await });
