@@ -99,7 +99,7 @@ function serversPanel() {
   const head = el("div", "panel-head");
   head.append(el("h2", null, "Servers"), el("span", "aside", `${state.hosts.length} hosts`));
   const tiles = el("div", "tiles");
-  const narrow = WD.layout(state.panels.filter((x) => WD.IMPLEMENTED.includes(x))).columns !== "1fr";
+  const narrow = WD.layout(state.panels.filter((x) => WD.IMPLEMENTED.includes(x))).serversShareRow;
   const cols = WD.gridColumns(state.hosts.length, narrow);
   tiles.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
   // three rows of tiles leave no room for bars: numbers on one line instead
@@ -158,7 +158,7 @@ function errorsPanel() {
     const body = el("div", "err-body");
     const top = el("div", "err-top");
     top.append(el("span", "err-where", r.where));
-    if (withSports) top.append(el("span", "err-when", r.when.split(",")[0]));
+    if (withSports) top.append(el("span", "err-when", r.lastSeen));
     if (r.count) top.append(el("span", "err-count", r.count));
     body.append(top, el("div", "err-msg", r.message));
     if (!withSports) body.append(el("div", "err-when", r.when));

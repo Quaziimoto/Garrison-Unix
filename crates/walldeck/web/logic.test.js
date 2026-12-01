@@ -99,7 +99,7 @@ test("errors panel rows, more and journal footer", () => {
   assert.equal(m.rows.length, WD.MAX_ERROR_ROWS);
   assert.equal(m.more, 11 - WD.MAX_ERROR_ROWS);
   assert.deepEqual(m.rows[0], { id: 1, level: "error", where: "rhel · check-in nightly-backup",
-    message: "msg 1", count: "×36", when: "2 min ago, first 40 min ago" });
+    message: "msg 1", count: "×36", lastSeen: "2 min ago", when: "2 min ago, first 40 min ago" });
   assert.equal(m.rows[1].count, "");
   assert.equal(m.rows[1].when, "30 s ago");
   assert.deepEqual(m.footer, { warn: false, text: "Watching local and remote journals" });
@@ -131,6 +131,10 @@ test("layout zones", () => {
   assert.equal(full.columns, "1.7fr 1fr");
   assert.equal(full.rows, "1fr auto 0.55fr");
   assert.equal(WD.layout(["servers", "sports"]).rows, "1fr");
+  assert.equal(full.serversShareRow, true);
+  assert.equal(WD.layout(["servers"]).serversShareRow, false);
+  // servers span the top row with GitHub and news below: still full width
+  assert.equal(WD.layout(["servers", "github", "news"]).serversShareRow, false);
   assert.equal(WD.layout(["servers", "news"]).areas, '"servers" "news"');
   assert.equal(WD.layout(["servers", "github", "news"]).areas, '"servers servers" "github news"');
   assert.equal(WD.layout(["news", "sports"]).areas, '"sports" "news"');

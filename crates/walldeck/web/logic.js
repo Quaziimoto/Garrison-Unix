@@ -122,7 +122,7 @@
     if (bottom.length) {
       rows.push(bottom.length === cols ? bottom : Array(cols).fill(bottom[0]));
     }
-    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [] };
+    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false };
     const shown = [...new Set(rows.flat())];
     return {
       areas: rows.map((r) => `"${r.join(" ")}"`).join(" "),
@@ -133,6 +133,8 @@
         ...(bottom.length ? ["0.55fr"] : []),
       ].join(" "),
       shown,
+      // servers get fewer tile columns when another panel sits beside them
+      serversShareRow: rows.some((r) => r.includes("servers") && new Set(r).size > 1),
     };
   }
 
@@ -222,6 +224,7 @@
       where: `${g.host} · ${g.source.replace(/^checkin:/, "check-in ")}`,
       message: g.message,
       count: g.count > 1 ? `×${g.count}` : "",
+      lastSeen: fmtAgo(now - g.last_seen),
       when: g.count > 1 ? `${fmtAgo(now - g.last_seen)}, first ${fmtAgo(now - g.first_seen)}` : fmtAgo(now - g.last_seen),
     }));
     const more = Math.max(0, view.active_count - rows.length);
