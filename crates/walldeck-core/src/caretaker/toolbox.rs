@@ -45,6 +45,9 @@ const STATUS_ERRORS: usize = 20;
 /// Most characters of one error message in `homelab_status`.
 const STATUS_MESSAGE_CHARS: usize = 200;
 
+/// Most characters of a host's reason when `homelab_status` is still too long.
+const STATUS_SHORT_REASON_CHARS: usize = 80;
+
 /// Keep at most [`TOOL_RESULT_CHARS`] characters, marking a cut with `…(cut)`.
 pub fn cap(s: String) -> String {
     match s.char_indices().nth(TOOL_RESULT_CHARS) {
@@ -74,16 +77,17 @@ fn outpost_hosts(cfg: &Config) -> Vec<&str> {
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    let mut parameters = json!({"type": "object", "properties": properties});
+    // some llama.cpp grammar builders reject an empty "required" list
+    if !required.is_empty() {
+        parameters["required"] = json!(required);
+    }
     json!({
         "type": "function",
         "function": {
             "name": name,
             "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-            },
+            "parameters": parameters,
         },
     })
 }
@@ -205,10 +209,11 @@ impl HubToolbox {
         HubToolbox { hub, caller }
     }
 
+    /// Hosts and the newest active errors as JSON that fits in one tool result.
+    /// Errors come first; the oldest are dropped until it fits.
     fn status(&self) -> String {
-        let hosts: Vec<Value> = self
-            .hub
-            .snapshot()
+        let snap = self.hub.snapshot();
+        let mut hosts: Vec<Value> = snap
             .hosts
             .iter()
             .map(|h| {
@@ -219,7 +224,7 @@ impl HubToolbox {
                 o
             })
             .collect();
-        let errors: Vec<Value> = self
+        let mut errors: Vec<Value> = self
             .hub
             .groups(false, STATUS_ERRORS)
             .iter()
@@ -234,7 +239,37 @@ impl HubToolbox {
                 })
             })
             .collect();
-        json!({"hosts": hosts, "errors": errors}).to_string()
+        let total = snap.errors.active_count.max(errors.len() as u64);
+        let render = |errors: &[Value], hosts: &[Value]| {
+            // serde_json's map is sorted, so "errors…" keys come before "hosts"
+            json!({
+                "errors": errors,
+                "errors_shown": errors.len(),
+                "errors_total": total,
+                "hosts": hosts,
+            })
+            .to_string()
+        };
+        let fits = |s: &str| s.chars().count() <= TOOL_RESULT_CHARS;
+        loop {
+            let text = render(&errors, &hosts);
+            if fits(&text) || errors.is_empty() {
+                break;
+            }
+            // newest first, so the last is the oldest
+            errors.pop();
+        }
+        let text = render(&errors, &hosts);
+        if fits(&text) {
+            return text;
+        }
+        for h in &mut hosts {
+            if let Some(r) = h["reason"].as_str() {
+                h["reason"] = json!(first_chars(r, STATUS_SHORT_REASON_CHARS));
+            }
+        }
+        // still too long: cap() cuts it, as for any other result
+        render(&errors, &hosts)
     }
 
     async fn outpost(&self, name: &str, arguments: &str) -> ToolOutcome {
@@ -391,6 +426,12 @@ mod tests {
             json!(["rhel"])
         );
         assert_eq!(schemas(&Config::default()).len(), 1);
+        let status = &s[0]["function"]["parameters"];
+        assert!(status.get("required").is_none());
+        assert_eq!(
+            overview["function"]["parameters"]["required"],
+            json!(["host"])
+        );
     }
 
     #[tokio::test]
@@ -411,6 +452,31 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0]["message"].as_str().unwrap().chars().count() <= 200);
         assert_eq!(errors[0]["host"], "rhel");
+    }
+
+    #[tokio::test]
+    async fn homelab_status_stays_valid_json_when_long() {
+        let (hub, _, tb) = toolbox(false);
+        let now = crate::state::now_unix();
+        for i in 0..30 {
+            hub.record_error(&ErrorEvent {
+                host: "rhel".into(),
+                source: format!("svc{i}.service"),
+                level: Level::Error,
+                message: "x".repeat(200),
+                at: now,
+            });
+        }
+        let out = tb.call("homelab_status", "{}").await;
+        assert!(out.text.chars().count() <= TOOL_RESULT_CHARS);
+        let v: Value = serde_json::from_str(&out.text).unwrap();
+        assert_eq!(v["hosts"].as_array().unwrap().len(), 2);
+        let shown = v["errors_shown"].as_u64().unwrap();
+        let total = v["errors_total"].as_u64().unwrap();
+        assert_eq!(total, 30);
+        assert!(shown < total);
+        assert_eq!(v["errors"].as_array().unwrap().len() as u64, shown);
+        assert!(out.text.find("\"errors\"").unwrap() < out.text.find("\"hosts\"").unwrap());
     }
 
     #[tokio::test]
