@@ -15,8 +15,10 @@ use crate::remote::{RunError, classify_ssh_failure, poll_opts};
 /// The account on each machine that the caretaker key logs in as.
 pub const OUTPOST_USER: &str = "walldeck-outpost";
 
-/// How long one call may take, ssh included; longer than the slowest fix.
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(150);
+/// How long one call may take, ssh included. The slowest fix is
+/// clean_package_cache: du (30 s) + the clean itself (120 s) + du again (30 s),
+/// 180 s at most; the rest is room for ssh's connect and login.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// Most characters of a bad answer quoted in an error.
 const QUOTE_CHARS: usize = 200;
@@ -140,7 +142,8 @@ mod tests {
             "ssh_user is not used: {a:?}"
         );
         assert_eq!(OUTPOST_USER, "walldeck-outpost");
-        assert!(CALL_TIMEOUT.as_secs() >= 150);
+        // longer than the slowest fix (clean_package_cache: 30 + 120 + 30 s)
+        assert!(CALL_TIMEOUT.as_secs() > 30 + 120 + 30);
     }
 
     #[tokio::test]
