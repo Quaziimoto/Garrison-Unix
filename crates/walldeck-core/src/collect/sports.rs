@@ -6,18 +6,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn sports_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(concat!(
-            "walldeck/",
-            env!("CARGO_PKG_VERSION"),
-            " (self-hosted wall dashboard)"
-        ))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .expect("http client")
-}
-
 async fn get_json(
     client: &reqwest::Client,
     url: &str,
@@ -143,7 +131,7 @@ async fn localize_logos(
 
 /// Poll one team forever: hourly normally, every minute around game time.
 pub async fn follow_team(hub: Arc<Hub>, team: crate::config::SportsTeam) {
-    let client = sports_client();
+    let client = super::api_client();
     let source = format!("sports:{}", team.name);
     loop {
         let cfg = hub.config();
@@ -189,7 +177,7 @@ mod tests {
     async fn live_espn_teams() {
         let cfg: Config =
             toml::from_str(include_str!("../../../../walldeck.example.toml")).unwrap();
-        let client = sports_client();
+        let client = super::super::api_client();
         for t in cfg
             .sports
             .teams

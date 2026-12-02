@@ -248,6 +248,7 @@ pub struct State {
     pub errors: ErrorsView,
     /// One entry per configured team, in config order.
     pub sports: Vec<crate::sports::TeamView>,
+    pub github: crate::github::GithubView,
 }
 
 /// The error groups the wall shows: new ones that repeated in the last 24 h.
@@ -275,6 +276,7 @@ impl State {
             down_after: cfg.intervals.down_after,
             errors: ErrorsView::default(),
             sports: Vec::new(),
+            github: Default::default(),
         };
         s.apply_config(cfg);
         s
@@ -331,6 +333,24 @@ impl State {
                 })
                 .unwrap_or_else(|| SourceHealth::new(poll));
             self.sources.insert(key, s);
+        }
+        if !cfg.github.repos.is_empty() {
+            let key = "github".to_string();
+            let every = crate::collect::github::poll_secs(
+                &cfg.github,
+                crate::collect::github::token().is_some(),
+            );
+            let s = old_sources
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| SourceHealth::new(every));
+            self.sources.insert(
+                key,
+                SourceHealth {
+                    interval_secs: every,
+                    ..s
+                },
+            );
         }
         let old_sports = std::mem::take(&mut self.sports);
         self.sports = cfg

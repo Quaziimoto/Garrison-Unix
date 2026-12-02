@@ -18,6 +18,36 @@ pub struct Config {
     #[serde(rename = "checkin")]
     pub checkins: Vec<Checkin>,
     pub sports: Sports,
+    pub github: Github,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Github {
+    /// With GITHUB_TOKEN. Without one, walldeck waits at least 10 minutes between checks
+    /// (GitHub allows 60 unauthenticated requests an hour, and even unchanged answers count).
+    pub poll_seconds: u64,
+    #[serde(rename = "repo")]
+    pub repos: Vec<GithubRepo>,
+}
+
+impl Default for Github {
+    fn default() -> Self {
+        Github {
+            poll_seconds: 120,
+            repos: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GithubRepo {
+    /// "owner/name".
+    pub name: String,
+    /// Default: the repo's default branch.
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -407,6 +437,36 @@ impl Config {
                 ));
             }
         }
+        let mut repos = std::collections::HashSet::new();
+        for r in &self.github.repos {
+            let ok = r.name.split('/').count() == 2
+                && r.name.split('/').all(|p| {
+                    !p.is_empty()
+                        && p.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                });
+            if !ok {
+                out.push(format!(
+                    "github repo \"{}\" should look like owner/name",
+                    r.name
+                ));
+            } else if !repos.insert(r.name.as_str()) {
+                out.push(format!("github repo \"{}\" is listed twice", r.name));
+            }
+            if let Some(b) = &r.branch
+                && (b.is_empty()
+                    || b.chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '?' | '&' | '#')))
+            {
+                out.push(format!(
+                    "github repo \"{}\": branch \"{b}\" isn't a branch name",
+                    r.name
+                ));
+            }
+        }
+        if self.github.poll_seconds < 60 {
+            out.push("github.poll_seconds must be at least 60".into());
+        }
         if self.sports.live_seconds < 15 || self.sports.poll_minutes < 5 {
             out.push("sports: live_seconds must be at least 15 and poll_minutes at least 5 (be kind to free APIs)".into());
         }
@@ -647,6 +707,21 @@ mod tests {
             "a bad config never touches the file"
         );
         assert!(before.starts_with("# walldeck config, saved by the settings page"));
+    }
+
+    #[test]
+    fn github_repos() {
+        let c = parse("[[github.repo]]\nname = \"me/walldeck\"\n[[github.repo]]\nname = \"me/labdeck\"\nbranch = \"dev\"\n").unwrap();
+        assert_eq!(c.github.repos[1].branch.as_deref(), Some("dev"));
+        assert_eq!(c.github.poll_seconds, 120);
+        let e = parse("[github]\npoll_seconds = 5\n[[github.repo]]\nname = \"walldeck\"\n[[github.repo]]\nname = \"me/x\"\nbranch = \"a b\"\n").unwrap_err();
+        assert!(
+            e.message.contains("should look like owner/name"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("isn't a branch name"));
+        assert!(e.message.contains("at least 60"));
     }
 
     #[test]

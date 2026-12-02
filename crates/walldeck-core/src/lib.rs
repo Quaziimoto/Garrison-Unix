@@ -5,6 +5,7 @@ pub mod collect;
 pub mod config;
 pub mod demo;
 pub mod errors;
+pub mod github;
 pub mod hub;
 pub mod metrics;
 pub mod remote;

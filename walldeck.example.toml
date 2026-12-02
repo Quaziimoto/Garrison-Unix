@@ -98,3 +98,15 @@ leagues = ["soccer/eng.1", "soccer/uefa.champions", "soccer/eng.fa", "soccer/eng
 name = "Team Spirit"
 provider = "pandascore"
 id = "team-spirit"
+
+# GitHub: whether CI is passing on each repo's main branch, and pull requests waiting on
+# you. Public repos work without a token (checked at most every 10 minutes). For private
+# repos, PRs and 2-minute updates, put a read-only fine-grained token in
+# GITHUB_TOKEN=... (/etc/walldeck/env on the Pi): Actions and Pull requests, read-only.
+[github]
+poll_seconds = 120
+# [[github.repo]]
+# name = "you/walldeck"
+# [[github.repo]]
+# name = "you/labdeck"
+# branch = "main"        # default: the repo's default branch

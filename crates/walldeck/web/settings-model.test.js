@@ -59,6 +59,15 @@ test("quickProblems catches the obvious", () => {
   ]);
 });
 
+test("quickProblems checks GitHub repo names", () => {
+  const cfg = { display: { panels: ["servers"] }, host: [], checkin: [], sports: { team: [] },
+    github: { repo: [{ name: "me/walldeck" }, { name: "walldeck" }, { name: "me/walldeck" }] } };
+  assert.deepEqual(SM.quickProblems(cfg), [
+    'GitHub repo "walldeck" should look like owner/name.',
+    'GitHub repo "me/walldeck" is listed twice.',
+  ]);
+});
+
 test("league labels", () => {
   assert.equal(SM.leagueLabel("soccer/eng.1"), "Premier League");
   assert.equal(SM.leagueLabel("soccer/fra.1"), "soccer/fra.1");

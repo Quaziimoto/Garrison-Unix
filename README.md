@@ -4,7 +4,7 @@ The homelab's wall TV: server health, errors from every machine, GitHub, sports 
 news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
 a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
 
-Status: phase 5, servers, errors from every machine, and sports. GitHub and news come next.
+Status: phase 6, servers, errors from every machine, sports and GitHub. News comes next.
 
 ## Try it on your own machine
 
@@ -94,6 +94,23 @@ error database and served from `/logos/`, so the TV never loads anything from ou
   put `PANDASCORE_TOKEN=...` in `/etc/walldeck/env` (or export it for local runs). Without
   it the team's line says a token is needed. The PandaScore parser is written from their
   documentation and hasn't been checked against a live response yet.
+
+## GitHub
+
+`[[github.repo]]` entries (or the GitHub section in `/settings`) list repos to watch. For
+each, walldeck takes the latest run of every workflow on the main branch (pull-request
+runs ignored) and shows the worst: a failing workflow turns the top line amber with
+"CI failing" and names the commit. With a token it also shows pull requests waiting for
+your review (and the oldest one) and your own open PRs.
+
+- **Without a token**: public repos only, checked at most every 10 minutes. GitHub allows
+  60 anonymous requests an hour and counts even "unchanged" answers.
+- **With `GITHUB_TOKEN`**: a fine-grained, read-only token (Actions: read, Pull requests:
+  read, for the repos you list). Checked every `poll_seconds` (default 2 minutes), with
+  ETags so unchanged answers are cheap.
+
+`cargo test -p walldeck-core live_github -- --ignored --nocapture` checks it against
+GitHub for real (anonymous, 2 requests).
 
 ## Commands
 

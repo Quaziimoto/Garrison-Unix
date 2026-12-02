@@ -111,7 +111,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .tiles.dense .m-label { margin-right: 7px; }
 .tiles.dense .m-val { min-width: 0; text-align: left; margin-right: 20px; }
 .tiles.tight .tile { gap: 4px; padding: 12px 16px; }
-.tiles.tight .tile:not(.stale):not(.down) .t-foot, .tiles.tight .t-note { display: none; }
+.tiles.tight .tile:not(.stale):not(.down) .t-foot, .tiles.tight .tile.down .t-note { display: none; }
 .tiles.tight .tile.down .t-foot { display: none; }
 .tiles.tight .t-reason { font-size: 24px; }
 .tiles.tight .tile.warn .t-meters { display: none; }
@@ -186,6 +186,26 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .team-line.none .tl-text, .team-line.none .tl-name { color: var(--faint); font-weight: 400; }
 .team-line.none .tl-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .team-line.off .tl-sub { color: var(--warn); }
+
+/* github panel */
+.gh-list { flex: 1; min-height: 0; display: grid; grid-auto-rows: min-content; gap: 6px; overflow: hidden; }
+.gh-row { display: grid; grid-template-columns: 30px minmax(8em, auto) auto minmax(0, 1fr) auto; align-items: center; gap: 14px; }
+.gh-icon svg { width: 28px; height: 28px; display: block; }
+.gh-row.passing .gh-icon { color: var(--ok); }
+.gh-row.failing .gh-icon, .gh-row.failing .gh-word { color: var(--down); }
+.gh-row.running .gh-icon, .gh-row.cancelled .gh-icon, .gh-row.none .gh-icon { color: var(--muted); }
+.gh-row.error .gh-icon, .gh-row.error .gh-word, .gh-row.error .gh-detail { color: var(--warn); }
+.gh-repo { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-word { white-space: nowrap; color: var(--muted); }
+.gh-row.failing .gh-word { font-weight: 700; }
+.gh-detail { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-row.failing .gh-detail { color: var(--text); }
+.gh-when { color: var(--faint); white-space: nowrap; }
+.gh-foot { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.gh-pr { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gh-pr.review { color: var(--warn); }
+.gh-pr.calm, .gh-pr.mine { color: var(--muted); }
+.gh-note { color: var(--faint); }
 
 /* walldeck unreachable */
 .offline { position: fixed; inset: 0; background: rgba(27,26,24,.55); display: flex; align-items: center; justify-content: center; }

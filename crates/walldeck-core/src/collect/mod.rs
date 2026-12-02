@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The background tasks that fill the `State`, one module per kind of source. Every
 //! collector is an `async fn follow_*(hub, item)` loop: fetch, then `hub.update`, then wait.
+pub mod github;
 mod journal;
 mod maintenance;
 mod servers;
@@ -25,6 +26,19 @@ impl Drop for Collectors {
             h.abort();
         }
     }
+}
+
+/// HTTP client for third-party APIs (sports, GitHub): identifies walldeck, never hangs.
+fn api_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!(
+            "walldeck/",
+            env!("CARGO_PKG_VERSION"),
+            " (self-hosted wall dashboard)"
+        ))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("http client")
 }
 
 pub fn start(hub: &Arc<Hub>) -> Collectors {
@@ -55,6 +69,9 @@ pub fn start(hub: &Arc<Hub>) -> Collectors {
         }
         for team in cfg.sports.teams.clone() {
             tasks.push(tokio::spawn(sports::follow_team(hub.clone(), team)));
+        }
+        if !cfg.github.repos.is_empty() {
+            tasks.push(tokio::spawn(github::follow_github(hub.clone())));
         }
     }
     tasks.push(tokio::spawn(maintenance::run(hub.clone())));

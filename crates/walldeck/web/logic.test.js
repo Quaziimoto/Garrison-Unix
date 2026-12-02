@@ -71,6 +71,14 @@ test("summary: calm, warn, down, stale, offline", () => {
   assert.equal(WD.summary(state([]), NOW, true).text, "No hosts configured");
 });
 
+test("tile density", () => {
+  assert.equal(WD.tileDensity(4, 2, false), "");
+  assert.equal(WD.tileDensity(5, 2, false), "dense");
+  assert.equal(WD.tileDensity(12, 3, false), "dense tight");
+  assert.equal(WD.tileDensity(4, 2, true), "dense", "GitHub underneath costs a row");
+  assert.equal(WD.tileDensity(5, 2, true), "dense tight");
+});
+
 test("grid columns", () => {
   assert.deepEqual([1, 2, 4, 5, 9, 10, 12, 13].map((n) => WD.gridColumns(n)), [1, 2, 2, 3, 3, 4, 4, 5]);
   assert.deepEqual([1, 2, 5, 6, 7, 12, 13].map((n) => WD.gridColumns(n, true)), [1, 2, 2, 2, 3, 3, 4]);
@@ -136,6 +144,13 @@ test("layout zones", () => {
   assert.equal(WD.layout(["servers"]).serversShareRow, false);
   // servers span the top row with GitHub and news below: still full width
   assert.equal(WD.layout(["servers", "github", "news"]).serversShareRow, false);
+  // GitHub alone sits under the servers instead of squeezing the right column
+  const four = WD.layout(["servers", "errors", "sports", "github"]);
+  assert.equal(four.areas, '"servers errors" "servers sports" "github sports"');
+  assert.equal(four.rows, "1fr auto auto");
+  assert.equal(WD.layout(["servers", "errors", "github"]).areas, '"servers errors" "github errors"');
+  assert.equal(WD.layout(["servers", "github"]).areas, '"servers" "github"');
+  assert.equal(WD.layout(["github"]).rows, "1fr");
   assert.equal(WD.layout(["servers", "news"]).areas, '"servers" "news"');
   assert.equal(WD.layout(["servers", "github", "news"]).areas, '"servers servers" "github news"');
   assert.equal(WD.layout(["news", "sports"]).areas, '"sports" "news"');
@@ -273,4 +288,51 @@ test("sportsModel card and broken sources", () => {
   assert.equal(m.card.detail, "Bo3");
   assert.deepEqual(m.broken, ["A"]);
   assert.equal(m.rows.length, 1);
+});
+
+// --- github ---------------------------------------------------------------
+function ghState(repos, extra = {}) {
+  return { sources: {}, hosts: [], github: { repos, review_requested: null, mine: null, note: null, ...extra } };
+}
+function wf(name, state, title, minAgo) {
+  return { name, state, title, run_number: 1, url: "u", updated_at: NOW - minAgo * 60 };
+}
+
+test("github rows: failing names the workflow and commit, passing stays quiet", () => {
+  const s = ghState([
+    { repo: "you/walldeck", branch: "main", state: "passing", workflows: [wf("CI", "passing", "x", 52)], error: null },
+    { repo: "you/labdeck", branch: "main", state: "failing", workflows: [wf("CI", "failing", "Retry WoL", 14), wf("Release", "passing", "v0.3", 4000)], error: null },
+    { repo: "you/private", branch: "", state: null, workflows: [], error: "not found (private? add GITHUB_TOKEN)" },
+    { repo: "you/new", branch: "main", state: "none", workflows: [], error: null },
+  ]);
+  const m = WD.githubModel(s, NOW);
+  assert.deepEqual(m.rows.map((r) => [r.repo, r.state, r.word, r.detail, r.when]), [
+    ["walldeck", "passing", "passing", "", "52 min ago"],
+    ["labdeck", "failing", "CI failing", "Retry WoL", "14 min ago"],
+    ["private", "error", "can't check", "not found (private? add GITHUB_TOKEN)", ""],
+    ["new", "none", "no runs yet", "", ""],
+  ]);
+  assert.equal(m.failing, 1);
+});
+
+test("github PR lines", () => {
+  const s = ghState([], {
+    review_requested: { count: 2, oldest: { title: "Resume cursor", repo: "you/walldeck", number: 12, url: "u", created_at: NOW - 3 * 86400 } },
+    mine: { count: 1, oldest: null },
+  });
+  assert.deepEqual(WD.githubModel(s, NOW).prs, [
+    { kind: "review", text: "2 reviews waiting on you · oldest waiting 3 days: Resume cursor (walldeck #12)" },
+    { kind: "mine", text: "You have 1 open pull request" },
+  ]);
+  const none = ghState([], { review_requested: { count: 0, oldest: null }, mine: { count: 0, oldest: null } });
+  assert.deepEqual(WD.githubModel(none, NOW).prs, [{ kind: "calm", text: "No reviews waiting on you" }]);
+  assert.deepEqual(WD.githubModel(ghState([]), NOW).prs, [], "no token: no PR lines");
+  const noItem = ghState([], { review_requested: { count: 3, oldest: null } });
+  assert.equal(WD.githubModel(noItem, NOW).prs[0].text, "3 reviews waiting on you");
+});
+
+test("failing CI turns the top line amber", () => {
+  const s = state([host("a", "ok")]);
+  s.github = { repos: [{ repo: "you/x", state: "failing", workflows: [], error: null }] };
+  assert.deepEqual(WD.summary(s, NOW, true), { level: "warn", text: "1 CI failing" });
 });

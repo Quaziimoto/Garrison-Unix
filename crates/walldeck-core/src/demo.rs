@@ -223,7 +223,85 @@ fn demo_sports(now: u64) -> Vec<crate::sports::TeamView> {
     ]
 }
 
+/// Three repos: one green, one with CI broken on main, one mid-run; PRs waiting on you.
+fn demo_github(now: u64, sc: Scenario) -> crate::github::GithubView {
+    use crate::github::{CiState, GithubView, PrSummary, PullRequest, RepoStatus, Workflow};
+    let wf = |name: &str, state, title: &str, min_ago: u64, n: u64| Workflow {
+        name: name.into(),
+        state,
+        title: title.into(),
+        run_number: n,
+        url: "https://github.com/".into(),
+        updated_at: now.saturating_sub(min_ago * 60),
+    };
+    let repo = |name: &str, workflows: Vec<Workflow>| RepoStatus {
+        repo: name.into(),
+        branch: "main".into(),
+        state: Some(crate::github::repo_state(&workflows)),
+        workflows,
+        error: None,
+    };
+    let broken = if sc == Scenario::Calm {
+        CiState::Passing
+    } else {
+        CiState::Failing
+    };
+    GithubView {
+        repos: vec![
+            repo(
+                "you/walldeck",
+                vec![wf(
+                    "CI",
+                    CiState::Passing,
+                    "Sports panel: next games, live scores",
+                    52,
+                    41,
+                )],
+            ),
+            repo(
+                "you/labdeck",
+                vec![
+                    wf("CI", broken, "Retry Wake-on-LAN through a relay", 14, 88),
+                    wf("Release", CiState::Passing, "v0.3.0", 3 * 1440, 6),
+                ],
+            ),
+            repo(
+                "you/home-hub",
+                vec![wf(
+                    "Tests",
+                    CiState::Running,
+                    "Cache weather for an hour",
+                    2,
+                    17,
+                )],
+            ),
+        ],
+        review_requested: Some(PrSummary {
+            count: 2,
+            oldest: Some(PullRequest {
+                title: "Resume the journal from the saved cursor".into(),
+                repo: "you/walldeck".into(),
+                number: 12,
+                url: "https://github.com/".into(),
+                created_at: now.saturating_sub(3 * 86400),
+            }),
+        }),
+        mine: Some(PrSummary {
+            count: 1,
+            oldest: None,
+        }),
+        note: None,
+    }
+}
+
 pub fn config(mut base: Config, sc: Scenario) -> Config {
+    base.github.repos = ["you/walldeck", "you/labdeck", "you/home-hub"]
+        .iter()
+        .map(|n| crate::config::GithubRepo {
+            name: n.to_string(),
+            branch: None,
+        })
+        .collect();
     base.sports.teams = demo_teams();
     base.hosts = names(sc)
         .into_iter()
@@ -323,6 +401,10 @@ pub fn tick(hub: &Hub, sc: Scenario, t: f64) {
     {
         let views = demo_sports(now);
         hub.update(|s| s.sports = views);
+    }
+    if hub.snapshot().github.repos.is_empty() {
+        let view = demo_github(now, sc);
+        hub.update(|s| s.github = view);
     }
     if sc != Scenario::Calm {
         if hub.groups(true, 1).is_empty() {
@@ -447,6 +529,10 @@ mod tests {
         );
         assert!(s.demo);
         assert_eq!(s.errors.active_count, 4);
+        assert_eq!(
+            s.github.repos[1].state,
+            Some(crate::github::CiState::Failing)
+        );
         assert_eq!(s.errors.active[0].source, "kernel", "newest first");
         let crash = s
             .errors
@@ -471,6 +557,8 @@ mod tests {
                 .is_some_and(|g| g.state == crate::sports::GameState::Live)
         );
         assert!(s.sources.contains_key("sports:Team Spirit"));
+        assert_eq!(s.github.repos.len(), 3);
+        assert!(s.sources.contains_key("github"));
         assert_eq!(s.hosts[0].cpu_history.len(), 2);
     }
 

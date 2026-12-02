@@ -99,14 +99,13 @@ function serversPanel() {
   const head = el("div", "panel-head");
   head.append(el("h2", null, "Servers"), el("span", "aside", `${state.hosts.length} hosts`));
   const tiles = el("div", "tiles");
-  const narrow = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width).serversShareRow;
+  const lay = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width);
+  const narrow = lay.serversShareRow;
   const cols = WD.gridColumns(state.hosts.length, narrow);
   tiles.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
   // three rows of tiles leave no room for bars: numbers on one line instead
-  const rows = Math.ceil(state.hosts.length / cols);
-  if (rows >= 3) tiles.classList.add("dense");
-  // four rows: drop the secondary lines; status, reason and stale/down info stay
-  if (rows >= 4) tiles.classList.add("tight");
+  const density = WD.tileDensity(state.hosts.length, cols, lay.githubUnderServers);
+  if (density) tiles.classList.add(...density.split(" "));
   for (const h of state.hosts) {
     const m = WD.tileModel(h, state, now());
     const t = el("div", `tile ${m.status}${m.stale ? " stale" : ""}`);
@@ -239,7 +238,34 @@ function sportsPanel() {
   return p;
 }
 
-const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel };
+const CI_ICON = { passing: "ok", failing: "down", running: "unknown", cancelled: "unknown", none: "unknown", error: "warn" };
+
+function githubPanel() {
+  const m = WD.githubModel(state, now());
+  const p = el("section", `panel github-panel${m.broken ? " stale" : ""}`);
+  p.style.gridArea = "github";
+  const head = el("div", "panel-head");
+  head.append(el("h2", null, "GitHub"), el("span", m.failing ? "aside new" : "aside", m.failing ? `${m.failing} failing` : ""));
+  p.append(head);
+  const list = el("div", "gh-list");
+  for (const r of m.rows) {
+    const row = el("div", `gh-row ${r.state}`);
+    const ic = el("span", "gh-icon");
+    ic.innerHTML = icon(CI_ICON[r.state] || "unknown");
+    row.append(ic, el("span", "gh-repo", r.repo), el("span", "gh-word", r.word), el("span", "gh-detail", r.detail), el("span", "gh-when", r.when));
+    list.append(row);
+  }
+  if (!m.rows.length) list.append(el("div", "gh-note", "No repos yet. Add them in Settings."));
+  p.append(list);
+  const foot = el("div", "gh-foot");
+  for (const pr of m.prs) foot.append(el("div", `gh-pr ${pr.kind}`, pr.text));
+  if (m.broken) foot.append(el("div", "gh-pr warn-text", `Can't reach GitHub: ${m.error}`));
+  else if (m.note) foot.append(el("div", "gh-note", m.note));
+  p.append(foot);
+  return p;
+}
+
+const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel, github: githubPanel };
 
 function renderGrid() {
   const grid = $("grid");

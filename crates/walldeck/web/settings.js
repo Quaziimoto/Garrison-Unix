@@ -226,6 +226,26 @@ function sportsSection() {
   ]);
 }
 
+function githubSection() {
+  const g = draft.github;
+  const repos = g.repo;
+  return section("GitHub", "Whether CI on each repo's main branch is passing, and pull requests waiting on you.", (redraw) => [
+    repos.length ? null : el("p", { class: "empty" }, "No repos yet."),
+    ...repos.map((r, i) => el("div", { class: "item" },
+      el("div", { class: "item-head" }, el("strong", {}, r.name || "(no name)"), ...itemButtons(repos, i, redraw, "repo")),
+      el("div", { class: "grid" },
+        field("Repo", text(r.name, (v) => (r.name = v.trim()), { placeholder: "owner/name" })),
+        field("Branch", text(r.branch, (v) => (r.branch = v.trim() || null), { placeholder: "the repo's default" })))),
+    ),
+    el("button", { type: "button", onclick: () => { repos.push({ name: "", branch: null }); redraw(); changed(); } }, "+ Add repo"),
+    el("div", { class: "grid", style: "margin-top:14px" },
+      field("Check every (seconds)", number(g.poll_seconds, (v) => (g.poll_seconds = v), { min: 60 }),
+        "With a token. Without one, at most every 10 minutes (GitHub's limit is 60 requests an hour).")),
+    el("p", { class: "lead", style: "margin:10px 0 0;color:var(--muted)" },
+      "Private repos and pull requests need a read-only GITHUB_TOKEN on the walldeck machine (a fine-grained token with Actions and Pull requests read access)."),
+  ]);
+}
+
 function advancedSection() {
   const i = draft.intervals;
   const t = draft.thresholds;
@@ -265,7 +285,7 @@ function notice(kind, title, items) {
 }
 
 function render() {
-  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), advancedSection());
+  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), advancedSection());
   changed();
 }
 
@@ -288,6 +308,7 @@ function cleaned() {
   const out = structuredClone(draft);
   out.host = out.host.map(SM.cleanHost);
   out.checkin = out.checkin.map((j) => ({ ...j, name: j.name.trim(), host: j.host ? String(j.host).trim() || null : null }));
+  out.github.repo = out.github.repo.map((r) => ({ name: r.name.trim(), branch: r.branch ? r.branch.trim() || null : null }));
   out.sports.team = out.sports.team.map((t) => ({ ...t, name: t.name.trim(), id: String(t.id).trim(), leagues: t.provider === "espn" ? t.leagues : [] }));
   return out;
 }

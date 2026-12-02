@@ -7,7 +7,7 @@
     servers: "Servers",
     errors: "Errors",
     sports: "Sports",
-    github: "GitHub (coming soon)",
+    github: "GitHub",
     news: "News (coming soon)",
   };
 
@@ -122,9 +122,17 @@
     dupes(cfg.host || [], "server");
     dupes(cfg.checkin || [], "check-in");
     dupes((cfg.sports && cfg.sports.team) || [], "team");
+
     for (const t of (cfg.sports && cfg.sports.team) || []) {
       if (t.provider === "espn" && !(t.leagues || []).length) out.push(`"${t.name}" needs at least one league.`);
       if (!String(t.id || "").trim()) out.push(`"${t.name}" needs a team id.`);
+    }
+    const repos = new Set();
+    for (const r of (cfg.github && cfg.github.repo) || []) {
+      const n = (r.name || "").trim();
+      if (!/^[\w.-]+\/[\w.-]+$/.test(n)) out.push(`GitHub repo "${n}" should look like owner/name.`);
+      else if (repos.has(n)) out.push(`GitHub repo "${n}" is listed twice.`);
+      repos.add(n);
     }
     if (!(cfg.display.panels || []).length) out.push("Turn on at least one panel, or the wall will be empty.");
     return out;
