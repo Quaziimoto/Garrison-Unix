@@ -1,0 +1,740 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The four fixes, and [`handle`], the one entry point from request bytes to a response.
+//!
+//! Every fix passes the local policy, then the rate-limit ledger, before the
+//! program that changes the machine runs. Programs and their argv are fixed;
+//! request data reaches them only as one already validated unit name.
+//! `done` is true only when that program ran, finished in time and exited 0.
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+
+use super::exec::{Exec, Output};
+use super::ledger;
+use super::policy::{Loaded, Policy};
+use super::protocol::{Refusal, Request, Response, parse_request, unit_name};
+use super::read::{self, APT_CACHE, DNF_CACHE, PACMAN_CACHE, args};
+use crate::metrics;
+
+const PROBE: Duration = Duration::from_secs(10);
+const RESTART: Duration = Duration::from_secs(60);
+const START: Duration = Duration::from_secs(30);
+const VACUUM: Duration = Duration::from_secs(60);
+const CLEAN: Duration = Duration::from_secs(120);
+const OS_RELEASE: &str = "/etc/os-release";
+/// Most stderr characters put in a report.
+const MAX_STDERR_CHARS: usize = 2000;
+
+/// Parse, check and carry out one request.
+///
+/// Read-only tools run even when the policy file is broken; fixes do not.
+pub async fn handle(
+    bytes: &[u8],
+    policy: &Loaded,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+) -> Response {
+    let req = match parse_request(bytes) {
+        Ok(r) => r,
+        Err(r) => return Response::refused(r),
+    };
+    if !req.is_fix() {
+        return match read::run_read(&req, exec).await {
+            Ok(v) => Response::data(v),
+            Err(e) => Response::error(e),
+        };
+    }
+    let policy = match policy {
+        Loaded::Ok(p) => p,
+        Loaded::Broken(m) => return Response::refused(Refusal::PolicyBroken(m.clone())),
+    };
+    match run_fix(&req, policy, ledger, exec, now).await {
+        Ok(v) => Response::data(v),
+        Err(r) => Response::refused(r),
+    }
+}
+
+/// Carry out one fix: policy check, then `ledger::take`, then the program.
+///
+/// A fix whose program runs but fails (or times out) is `Ok` with
+/// `done: false`; the attempt still counts against the rate limit.
+pub async fn run_fix(
+    req: &Request,
+    policy: &Policy,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+) -> Result<Value, Refusal> {
+    match req {
+        // Re-checked here too: `run_fix` is public and must not trust its caller.
+        Request::RestartUnit { unit } => {
+            restart_unit(&unit_name(unit)?, policy, ledger, exec, now).await
+        }
+        Request::VacuumJournal => vacuum_journal(policy, ledger, exec, now).await,
+        Request::CleanPackageCache => {
+            clean_package_cache_in(policy, ledger, exec, now, || {
+                std::fs::read_to_string(OS_RELEASE)
+            })
+            .await
+        }
+        Request::StartJob { unit } => start_job(&unit_name(unit)?, policy, ledger, exec, now).await,
+        Request::Overview
+        | Request::UnitStatus { .. }
+        | Request::Logs { .. }
+        | Request::TopProcesses
+        | Request::DiskUsage { .. }
+        | Request::CleanupEstimate => {
+            Err(Refusal::BadRequest(format!("{} is not a fix", req.name())))
+        }
+    }
+}
+
+/// Record the attempt in the ledger; call immediately before the fix program.
+fn take(req: &Request, ledger: &Path, now: u64) -> Result<(), Refusal> {
+    let (key, limit) = ledger::limit_for(req)
+        .ok_or_else(|| Refusal::BadRequest(format!("{} has no rate limit", req.name())))?;
+    ledger::take(ledger, &key, limit, now)
+}
+
+/// The fix program's result, as report fields.
+enum Ran {
+    /// The program is not installed (`NotFound`, or exit 127).
+    Missing,
+    /// It could not be started for another reason.
+    Failed(String),
+    /// It ran (it may still have failed or timed out).
+    Finished(Output),
+}
+
+impl Ran {
+    fn done(&self) -> bool {
+        matches!(self, Ran::Finished(o) if o.code == 0 && !o.timed_out)
+    }
+
+    /// `done`, plus `exit`, `timed_out` and `stderr` / `reason` when not done.
+    fn report(&self, program: &str) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("done".into(), self.done().into());
+        match self {
+            Ran::Missing => {
+                m.insert("reason".into(), format!("{program} not installed").into());
+            }
+            Ran::Failed(e) => {
+                m.insert(
+                    "reason".into(),
+                    format!("could not run {program}: {e}").into(),
+                );
+            }
+            Ran::Finished(o) => {
+                m.insert("exit".into(), o.code.into());
+                m.insert("timed_out".into(), o.timed_out.into());
+                if !self.done() {
+                    let stderr: String = o.stderr.trim().chars().take(MAX_STDERR_CHARS).collect();
+                    m.insert("stderr".into(), stderr.into());
+                }
+            }
+        }
+        m
+    }
+}
+
+async fn run_fix_program(exec: &impl Exec, program: &str, a: &[String], t: Duration) -> Ran {
+    match exec.run(program, a, t).await {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ran::Missing,
+        Err(e) => Ran::Failed(e.to_string()),
+        Ok(o) if o.code == 127 => Ran::Missing,
+        Ok(o) => Ran::Finished(o),
+    }
+}
+
+/// `systemctl <verb> <unit>` argv.
+fn unit_args(head: &[&str], unit: &str) -> Vec<String> {
+    let mut a = args(head);
+    a.push(unit.to_string());
+    a
+}
+
+async fn restart_unit(
+    unit: &str,
+    policy: &Policy,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+) -> Result<Value, Refusal> {
+    if !policy.fixes {
+        return Err(Refusal::FixesOff);
+    }
+    if policy.denied(unit) {
+        return Err(Refusal::Denied(format!(
+            "{unit} is on the deny list for this machine"
+        )));
+    }
+    // Exit 0 means failed. Anything else, including a probe that could not
+    // run, counts as "not failed", which needs restart_allow: the safe side.
+    let failed = matches!(
+        exec.run("systemctl", &unit_args(&["is-failed", "--quiet"], unit), PROBE).await,
+        Ok(o) if o.code == 0 && !o.timed_out
+    );
+    policy.may_restart(unit, failed)?;
+    take(
+        &Request::RestartUnit {
+            unit: unit.to_string(),
+        },
+        ledger,
+        now,
+    )?;
+    let ran = run_fix_program(exec, "systemctl", &unit_args(&["restart"], unit), RESTART).await;
+    let mut m = ran.report("systemctl");
+    m.insert("was_failed".into(), failed.into());
+    let active_after = match exec
+        .run("systemctl", &unit_args(&["is-active"], unit), PROBE)
+        .await
+    {
+        Ok(o) if !o.timed_out && !o.stdout.trim().is_empty() => Some(o.stdout.trim().to_string()),
+        _ => None,
+    };
+    m.insert("active_after".into(), active_after.into());
+    Ok(Value::Object(m))
+}
+
+async fn vacuum_journal(
+    policy: &Policy,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+) -> Result<Value, Refusal> {
+    if !policy.fixes {
+        return Err(Refusal::FixesOff);
+    }
+    let before = read::journal_bytes(exec).await.ok();
+    take(&Request::VacuumJournal, ledger, now)?;
+    let a = vec![format!("--vacuum-size={}", policy.journal_floor)];
+    let ran = run_fix_program(exec, "journalctl", &a, VACUUM).await;
+    let mut m = ran.report("journalctl");
+    let after = read::journal_bytes(exec).await.ok();
+    m.insert("journal_bytes_before".into(), before.into());
+    m.insert("journal_bytes_after".into(), after.into());
+    Ok(Value::Object(m))
+}
+
+/// Package manager families the cleanup knows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Family {
+    Arch,
+    Rhel,
+    Debian,
+}
+
+impl Family {
+    /// From `/etc/os-release` text: `ID` first, then each `ID_LIKE` entry.
+    fn detect(os_release: &str) -> Option<Family> {
+        let (id, like) = metrics::os_release_ids(os_release.lines());
+        id.into_iter()
+            .chain(like)
+            .find_map(|name| match name.as_str() {
+                "arch" => Some(Family::Arch),
+                "rhel" | "fedora" | "centos" => Some(Family::Rhel),
+                "debian" | "ubuntu" => Some(Family::Debian),
+                _ => None,
+            })
+    }
+
+    /// (program, argv, cache directory)
+    fn command(self) -> (&'static str, &'static [&'static str], &'static str) {
+        match self {
+            Family::Arch => ("paccache", &["-rk2"], PACMAN_CACHE),
+            Family::Rhel => ("dnf", &["clean", "packages"], DNF_CACHE),
+            Family::Debian => ("apt-get", &["clean"], APT_CACHE),
+        }
+    }
+}
+
+/// `clean_package_cache` with the `/etc/os-release` read passed in, so tests
+/// do not depend on the host.
+async fn clean_package_cache_in(
+    policy: &Policy,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+    os_release: impl FnOnce() -> io::Result<String>,
+) -> Result<Value, Refusal> {
+    if !policy.fixes {
+        return Err(Refusal::FixesOff);
+    }
+    let family = match os_release() {
+        Ok(text) => {
+            Family::detect(&text).ok_or_else(|| Refusal::Denied("unknown distribution".into()))?
+        }
+        Err(e) => {
+            return Err(Refusal::Denied(format!(
+                "unknown distribution (could not read {OS_RELEASE}: {e})"
+            )));
+        }
+    };
+    let (program, argv, dir) = family.command();
+    let before = read::dir_bytes(exec, dir).await.ok();
+    take(&Request::CleanPackageCache, ledger, now)?;
+    let ran = run_fix_program(exec, program, &args(argv), CLEAN).await;
+    let mut m = ran.report(program);
+    if matches!(ran, Ran::Missing) && family == Family::Arch {
+        m.insert(
+            "reason".into(),
+            "paccache not installed (pacman-contrib)".into(),
+        );
+    }
+    let after = read::dir_bytes(exec, dir).await.ok();
+    m.insert("bytes_before".into(), before.into());
+    m.insert("bytes_after".into(), after.into());
+    Ok(Value::Object(m))
+}
+
+async fn start_job(
+    unit: &str,
+    policy: &Policy,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+) -> Result<Value, Refusal> {
+    policy.may_start(unit)?;
+    take(
+        &Request::StartJob {
+            unit: unit.to_string(),
+        },
+        ledger,
+        now,
+    )?;
+    let ran = run_fix_program(
+        exec,
+        "systemctl",
+        &unit_args(&["start", "--no-block"], unit),
+        START,
+    )
+    .await;
+    let mut m = ran.report("systemctl");
+    m.insert("started".into(), ran.done().into());
+    Ok(Value::Object(m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outpost::exec::{FakeExec, Output};
+    use crate::outpost::policy::{Loaded, Policy};
+    use crate::outpost::protocol::{Refusal, Request};
+    use std::path::PathBuf;
+
+    const SAMPLE: &str = include_str!("../../tests/fixtures/metrics_sample.txt");
+    const NOW: u64 = 1_000_000;
+
+    fn ledger(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("outpost-fix-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("ledger.json")
+    }
+
+    fn restart(unit: &str) -> Request {
+        Request::RestartUnit { unit: unit.into() }
+    }
+
+    fn argv(fake: &FakeExec) -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .map(|(p, a)| format!("{p} {}", a.join(" ")))
+            .collect()
+    }
+
+    fn ran(fake: &FakeExec, program: &str, first_arg: &str) -> usize {
+        fake.calls()
+            .iter()
+            .filter(|(p, a)| p == program && a.first().is_some_and(|x| x == first_arg))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn restart_failed_unit_runs_and_reports() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on("systemctl", &["restart"], Output::ok(0, ""))
+            .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let p = ledger("restart-ok");
+        let v = run_fix(&restart("x.service"), &Policy::default(), &p, &fake, NOW)
+            .await
+            .unwrap();
+        assert_eq!(v["done"], true);
+        assert_eq!(v["active_after"], "active");
+        assert_eq!(
+            argv(&fake),
+            [
+                "systemctl is-failed --quiet x.service",
+                "systemctl restart x.service",
+                "systemctl is-active x.service",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_running_unlisted_is_denied_and_not_counted() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(1, ""))
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on("systemctl", &["restart"], Output::ok(0, ""))
+            .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let p = ledger("restart-denied");
+        let pol = Policy::default();
+        let r = run_fix(&restart("x.service"), &pol, &p, &fake, NOW).await;
+        assert!(matches!(r, Err(Refusal::Denied(_))), "{r:?}");
+        assert_eq!(ran(&fake, "systemctl", "restart"), 0);
+        for t in [NOW + 1, NOW + 2] {
+            let v = run_fix(&restart("x.service"), &pol, &p, &fake, t)
+                .await
+                .unwrap();
+            assert_eq!(v["done"], true);
+        }
+        assert_eq!(ran(&fake, "systemctl", "restart"), 2);
+    }
+
+    #[tokio::test]
+    async fn run_fix_rejects_unvalidated_unit() {
+        let fake = FakeExec::new().on("systemctl", &[], Output::ok(0, ""));
+        let p = ledger("bad-unit");
+        let r = run_fix(&restart("--now"), &Policy::default(), &p, &fake, NOW).await;
+        assert!(matches!(r, Err(Refusal::BadRequest(_))), "{r:?}");
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn denied_unit_runs_nothing() {
+        let fake = FakeExec::new().on("systemctl", &[], Output::ok(0, ""));
+        let p = ledger("restart-builtin");
+        let r = run_fix(&restart("sshd.service"), &Policy::default(), &p, &fake, NOW).await;
+        assert!(matches!(r, Err(Refusal::Denied(_))), "{r:?}");
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn third_restart_in_an_hour_is_refused() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on("systemctl", &["restart"], Output::ok(0, ""))
+            .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let p = ledger("restart-limit");
+        let pol = Policy::default();
+        for t in [NOW, NOW + 10] {
+            assert!(
+                run_fix(&restart("x.service"), &pol, &p, &fake, t)
+                    .await
+                    .is_ok()
+            );
+        }
+        let r = run_fix(&restart("x.service"), &pol, &p, &fake, NOW + 20).await;
+        assert!(matches!(r, Err(Refusal::RateLimited { .. })), "{r:?}");
+        assert_eq!(ran(&fake, "systemctl", "restart"), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_restart_still_counts() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on(
+                "systemctl",
+                &["restart"],
+                Output {
+                    code: 1,
+                    stderr: "Job failed".into(),
+                    ..Output::default()
+                },
+            )
+            .on("systemctl", &["is-active"], Output::ok(3, "failed\n"));
+        let p = ledger("restart-fails");
+        let pol = Policy::default();
+        let v = run_fix(&restart("x.service"), &pol, &p, &fake, NOW)
+            .await
+            .unwrap();
+        assert_eq!(v["done"], false);
+        assert_eq!(v["exit"], 1);
+        assert_eq!(v["stderr"], "Job failed");
+        assert_eq!(v["active_after"], "failed");
+        assert!(
+            run_fix(&restart("x.service"), &pol, &p, &fake, NOW + 1)
+                .await
+                .is_ok()
+        );
+        let r = run_fix(&restart("x.service"), &pol, &p, &fake, NOW + 2).await;
+        assert!(matches!(r, Err(Refusal::RateLimited { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn timed_out_fix_reports_and_counts() {
+        let slow = Output {
+            code: -1,
+            timed_out: true,
+            ..Output::default()
+        };
+        let fake = FakeExec::new()
+            .on(
+                "journalctl",
+                &["--disk-usage"],
+                Output::ok(0, "take up 1.0G in\n"),
+            )
+            .on("journalctl", &["--vacuum-size=500M"], slow);
+        let p = ledger("vacuum-timeout");
+        let v = run_fix(&Request::VacuumJournal, &Policy::default(), &p, &fake, NOW)
+            .await
+            .unwrap();
+        assert_eq!(v["done"], false);
+        assert_eq!(v["timed_out"], true);
+        let r = run_fix(
+            &Request::VacuumJournal,
+            &Policy::default(),
+            &p,
+            &fake,
+            NOW + 60,
+        )
+        .await;
+        assert!(matches!(r, Err(Refusal::RateLimited { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn vacuum_reports_before_and_after() {
+        let fake = FakeExec::new()
+            .on(
+                "journalctl",
+                &["--disk-usage"],
+                Output::ok(0, "take up 2.0G in\n"),
+            )
+            .on(
+                "journalctl",
+                &["--disk-usage"],
+                Output::ok(0, "take up 500.0M in\n"),
+            )
+            .on("journalctl", &["--vacuum-size=1G"], Output::ok(0, ""));
+        let pol = Policy {
+            journal_floor: "1G".into(),
+            ..Policy::default()
+        };
+        let p = ledger("vacuum-ok");
+        let v = run_fix(&Request::VacuumJournal, &pol, &p, &fake, NOW)
+            .await
+            .unwrap();
+        assert_eq!(v["done"], true);
+        assert_eq!(v["journal_bytes_before"], 2u64 << 30);
+        assert_eq!(v["journal_bytes_after"], 500u64 << 20);
+        assert_eq!(
+            argv(&fake),
+            [
+                "journalctl --disk-usage",
+                "journalctl --vacuum-size=1G",
+                "journalctl --disk-usage",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn start_job_runs_no_block() {
+        let fake = FakeExec::new().on("systemctl", &["start"], Output::ok(0, ""));
+        let pol = Policy {
+            start_allow: vec!["backup.service".into()],
+            ..Policy::default()
+        };
+        let p = ledger("start");
+        let req = Request::StartJob {
+            unit: "backup.service".into(),
+        };
+        let v = run_fix(&req, &pol, &p, &fake, NOW).await.unwrap();
+        assert_eq!(v["done"], true);
+        assert_eq!(v["started"], true);
+        assert_eq!(argv(&fake), ["systemctl start --no-block backup.service"]);
+        let other = Request::StartJob {
+            unit: "other.service".into(),
+        };
+        let r = run_fix(&other, &pol, &p, &fake, NOW).await;
+        assert!(matches!(r, Err(Refusal::Denied(_))), "{r:?}");
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fixes_off_blocks_every_fix() {
+        let fake = FakeExec::new().on("systemctl", &[], Output::ok(0, ""));
+        let pol = Policy {
+            fixes: false,
+            restart_allow: vec!["x.service".into()],
+            start_allow: vec!["x.service".into()],
+            ..Policy::default()
+        };
+        let p = ledger("fixes-off");
+        for req in [
+            restart("x.service"),
+            Request::VacuumJournal,
+            Request::CleanPackageCache,
+            Request::StartJob {
+                unit: "x.service".into(),
+            },
+        ] {
+            let r = run_fix(&req, &pol, &p, &fake, NOW).await;
+            assert_eq!(r, Err(Refusal::FixesOff), "{req:?}");
+        }
+        assert!(fake.calls().is_empty());
+        assert!(!p.exists());
+    }
+
+    #[tokio::test]
+    async fn clean_cache_per_family() {
+        for (os, program, args, dir) in [
+            ("ID=arch\n", "paccache", "-rk2", "/var/cache/pacman/pkg"),
+            (
+                "ID=manjaro\nID_LIKE=arch\n",
+                "paccache",
+                "-rk2",
+                "/var/cache/pacman/pkg",
+            ),
+            (
+                "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n",
+                "dnf",
+                "clean packages",
+                "/var/cache/dnf",
+            ),
+            ("ID=fedora\n", "dnf", "clean packages", "/var/cache/dnf"),
+            (
+                "ID=ubuntu\nID_LIKE=debian\n",
+                "apt-get",
+                "clean",
+                "/var/cache/apt/archives",
+            ),
+            (
+                "ID=raspbian\nID_LIKE=debian\n",
+                "apt-get",
+                "clean",
+                "/var/cache/apt/archives",
+            ),
+        ] {
+            let first: Vec<&str> = args.split(' ').collect();
+            let fake = FakeExec::new()
+                .on("du", &[], Output::ok(0, &format!("9000\t{dir}\n")))
+                .on("du", &[], Output::ok(0, &format!("1000\t{dir}\n")))
+                .on(program, &first, Output::ok(0, ""));
+            let p = ledger("clean-family");
+            let v = clean_package_cache_in(&Policy::default(), &p, &fake, NOW, || Ok(os.into()))
+                .await
+                .unwrap();
+            assert_eq!(v["done"], true, "{os}");
+            assert_eq!(v["bytes_before"], 9000, "{os}");
+            assert_eq!(v["bytes_after"], 1000, "{os}");
+            assert_eq!(
+                argv(&fake),
+                [
+                    format!("du -s -B1 -- {dir}"),
+                    format!("{program} {args}"),
+                    format!("du -s -B1 -- {dir}"),
+                ],
+                "{os}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_distribution_denied() {
+        let fake = FakeExec::new().on("du", &[], Output::ok(0, "1\t/x\n"));
+        let p = ledger("clean-unknown");
+        for os in [
+            Ok("ID=gentoo\n".to_string()),
+            Err(std::io::ErrorKind::NotFound.into()),
+        ] {
+            let r = clean_package_cache_in(&Policy::default(), &p, &fake, NOW, || os).await;
+            assert!(
+                matches!(&r, Err(Refusal::Denied(m)) if m.contains("unknown distribution")),
+                "{r:?}"
+            );
+        }
+        assert!(fake.calls().is_empty());
+        assert!(!p.exists());
+    }
+
+    #[tokio::test]
+    async fn paccache_missing_reported() {
+        // paccache is not scripted, so FakeExec answers 127.
+        let fake = FakeExec::new().on("du", &[], Output::ok(0, "5\t/var/cache/pacman/pkg\n"));
+        let p = ledger("clean-paccache");
+        let v =
+            clean_package_cache_in(
+                &Policy::default(),
+                &p,
+                &fake,
+                NOW,
+                || Ok("ID=arch\n".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v["done"], false);
+        assert_eq!(v["reason"], "paccache not installed (pacman-contrib)");
+    }
+
+    #[tokio::test]
+    async fn broken_policy_blocks_fixes_not_reads() {
+        let fake = FakeExec::new()
+            .on("sh", &["-c"], Output::ok(0, SAMPLE))
+            .on("systemctl", &["list-units"], Output::ok(0, ""))
+            .on("systemctl", &[], Output::ok(0, ""));
+        let broken = Loaded::Broken("x".into());
+        let p = ledger("broken");
+        let r = handle(
+            br#"{"tool":"restart_unit","args":{"unit":"nginx"}}"#,
+            &broken,
+            &p,
+            &fake,
+            NOW,
+        )
+        .await;
+        let j = serde_json::to_value(&r).unwrap();
+        assert_eq!(j["ok"], false);
+        assert_eq!(j["refused"]["kind"], "policy_broken");
+        assert!(fake.calls().is_empty());
+        let r = handle(br#"{"tool":"overview"}"#, &broken, &p, &fake, NOW).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.data.unwrap()["mem_total_kb"], 16000000);
+    }
+
+    #[tokio::test]
+    async fn handle_dispatches_fixes_and_read_errors() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on("systemctl", &["restart"], Output::ok(0, ""))
+            .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let pol = Loaded::Ok(Policy::default());
+        let p = ledger("handle");
+        let r = handle(
+            br#"{"tool":"restart_unit","args":{"unit":"x"}}"#,
+            &pol,
+            &p,
+            &fake,
+            NOW,
+        )
+        .await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.data.unwrap()["done"], true);
+        // a read whose program fails is an error, not a refusal
+        let r = handle(br#"{"tool":"top_processes"}"#, &pol, &p, &fake, NOW).await;
+        assert!(!r.ok && r.error.is_some() && r.refused.is_none(), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn handle_unknown_tool_has_version() {
+        let fake = FakeExec::new();
+        let p = ledger("unknown");
+        let r = handle(
+            br#"{"tool":"reboot"}"#,
+            &Loaded::Ok(Policy::default()),
+            &p,
+            &fake,
+            NOW,
+        )
+        .await;
+        let j = serde_json::to_value(&r).unwrap();
+        assert_eq!(j["ok"], false);
+        assert_eq!(j["refused"]["kind"], "unknown_tool");
+        assert_eq!(j["version"], env!("CARGO_PKG_VERSION"));
+        assert!(fake.calls().is_empty());
+    }
+}

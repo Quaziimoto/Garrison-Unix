@@ -18,13 +18,12 @@ const MAX_LOG_LINES: usize = 100;
 const MAX_LOG_LINE_CHARS: usize = 300;
 const MAX_DU_ENTRIES: usize = 15;
 const TOP_N: usize = 10;
-const PACKAGE_CACHES: [&str; 3] = [
-    "/var/cache/pacman/pkg",
-    "/var/cache/dnf",
-    "/var/cache/apt/archives",
-];
+pub(super) const PACMAN_CACHE: &str = "/var/cache/pacman/pkg";
+pub(super) const DNF_CACHE: &str = "/var/cache/dnf";
+pub(super) const APT_CACHE: &str = "/var/cache/apt/archives";
+const PACKAGE_CACHES: [&str; 3] = [PACMAN_CACHE, DNF_CACHE, APT_CACHE];
 
-fn args(v: &[&str]) -> Vec<String> {
+pub(super) fn args(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
@@ -284,6 +283,24 @@ fn parse_journal_usage(text: &str) -> Option<u64> {
     Some((num * mult).round() as u64)
 }
 
+/// The journal's size on disk, from `journalctl --disk-usage`.
+pub(super) async fn journal_bytes(exec: &impl Exec) -> Result<u64, String> {
+    let out = run_ok(exec, "journalctl", &args(&["--disk-usage"]), SHORT).await?;
+    parse_journal_usage(&out.stdout).ok_or_else(|| "could not read the journal size".to_string())
+}
+
+/// Total bytes under `dir`, from `du -s -B1`.
+pub(super) async fn dir_bytes(exec: &impl Exec, dir: &str) -> Result<u64, String> {
+    let o = run(exec, "du", &args(&["-s", "-B1", "--", dir]), LONG).await?;
+    if o.timed_out {
+        return Err("du timed out".to_string());
+    }
+    match parse_du(&o.stdout).first() {
+        Some((_, n)) => Ok(*n),
+        None => Err(format!("du failed (exit {})", o.code)),
+    }
+}
+
 async fn cleanup_estimate(exec: &impl Exec) -> Result<Value, String> {
     cleanup_estimate_in(exec, &PACKAGE_CACHES, |d| {
         std::fs::metadata(d).is_ok_and(|m| m.is_dir())
@@ -298,9 +315,7 @@ async fn cleanup_estimate_in(
     dirs: &[&str],
     exists: impl Fn(&str) -> bool,
 ) -> Result<Value, String> {
-    let out = run_ok(exec, "journalctl", &args(&["--disk-usage"]), SHORT).await?;
-    let journal_bytes = parse_journal_usage(&out.stdout)
-        .ok_or_else(|| "could not read the journal size".to_string())?;
+    let journal_bytes = journal_bytes(exec).await?;
     let mut bytes: Option<u64> = None;
     let mut dir: Option<&str> = None;
     let mut error: Option<String> = None;
@@ -308,13 +323,9 @@ async fn cleanup_estimate_in(
     // measured is reported.
     if let Some(d) = dirs.iter().copied().find(|d| exists(d)) {
         dir = Some(d);
-        match run(exec, "du", &args(&["-s", "-B1", "--", d]), LONG).await {
+        match dir_bytes(exec, d).await {
+            Ok(n) => bytes = Some(n),
             Err(e) => error = Some(e),
-            Ok(o) if o.timed_out => error = Some("du timed out".to_string()),
-            Ok(o) => match parse_du(&o.stdout).first() {
-                Some((_, n)) => bytes = Some(*n),
-                None => error = Some(format!("du failed (exit {})", o.code)),
-            },
         }
     }
     Ok(json!({

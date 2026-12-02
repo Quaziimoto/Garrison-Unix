@@ -137,6 +137,26 @@ fn parse_disks(lines: &[&str]) -> Vec<Disk> {
     disks
 }
 
+/// `ID` and `ID_LIKE` from `/etc/os-release` lines, unquoted and lowercased.
+pub fn os_release_ids<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+) -> (Option<String>, Vec<String>) {
+    let unquote = |v: &str| {
+        v.trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_lowercase()
+    };
+    let (mut id, mut like) = (None, Vec::new());
+    for line in lines {
+        if let Some(v) = line.strip_prefix("ID=") {
+            id = Some(unquote(v)).filter(|v| !v.is_empty());
+        } else if let Some(v) = line.strip_prefix("ID_LIKE=") {
+            like = unquote(v).split_whitespace().map(str::to_string).collect();
+        }
+    }
+    (id, like)
+}
+
 pub fn parse(output: &str) -> anyhow::Result<Snapshot> {
     let sec = sections(output);
     let get = |k: &str| sec.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -178,20 +198,8 @@ pub fn parse(output: &str) -> anyhow::Result<Snapshot> {
         .first()
         .and_then(|l| l.trim().parse().ok())
         .unwrap_or(1);
-    for line in get("os") {
-        let unquote = |v: &str| {
-            v.trim()
-                .trim_matches(|c| c == '"' || c == '\'')
-                .to_lowercase()
-        };
-        if let Some(v) = line.strip_prefix("ID=") {
-            snap.os_id = Some(unquote(v)).filter(|v| !v.is_empty());
-        } else if let Some(v) = line.strip_prefix("ID_LIKE=") {
-            snap.os_like = unquote(v).split_whitespace().map(str::to_string).collect();
-        } else if line.trim() == "model=raspberrypi" {
-            snap.pi = true;
-        }
-    }
+    (snap.os_id, snap.os_like) = os_release_ids(get("os").iter().copied());
+    snap.pi = get("os").iter().any(|l| l.trim() == "model=raspberrypi");
     snap.mac = get("mac")
         .iter()
         .map(|l| l.trim().to_lowercase())
