@@ -4,6 +4,7 @@
 pub mod github;
 mod journal;
 mod maintenance;
+pub mod news;
 mod servers;
 mod sports;
 
@@ -72,6 +73,9 @@ pub fn start(hub: &Arc<Hub>) -> Collectors {
         }
         if !cfg.github.repos.is_empty() {
             tasks.push(tokio::spawn(github::follow_github(hub.clone())));
+        }
+        if !cfg.news.feeds.is_empty() {
+            tasks.push(tokio::spawn(news::follow_news(hub.clone())));
         }
     }
     tasks.push(tokio::spawn(maintenance::run(hub.clone())));

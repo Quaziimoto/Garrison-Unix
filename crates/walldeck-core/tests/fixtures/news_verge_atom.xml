@@ -1,0 +1,330 @@
+<?xml version="1.0" encoding="UTF-8"?><feed
+	xmlns="http://www.w3.org/2005/Atom"
+	xmlns:thr="http://purl.org/syndication/thread/1.0"
+	xml:lang="en-US"
+	>
+	<title type="text">AI | The Verge</title>
+	<subtitle type="text">The Verge is about technology and how it makes us feel. Founded in 2011, we offer our audience everything from breaking news to reviews to award-winning features and investigations, on our site, in video, and in podcasts.</subtitle>
+
+	<updated>2026-12-01T22:16:34+00:00</updated>
+
+	<link rel="alternate" type="text/html" href="https://www.theverge.com/ai-artificial-intelligence" />
+	<id>https://www.theverge.com/rss/ai-artificial-intelligence/index.xml</id>
+	<link rel="self" type="application/atom+xml" href="https://www.theverge.com/rss/ai-artificial-intelligence/index.xml" />
+
+	<icon>https://platform.theverge.com/wp-content/uploads/sites/2/2025/01/verge-rss-large_80b47e.png?w=150&amp;h=150&amp;crop=1</icon>
+		<entry>
+			
+			<author>
+				<name>Emma Roth</name>
+			</author>
+			
+			<title type="html"><![CDATA[Google will allow you to opt out of AI training without losing your search history]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/tech/1048416/google-ai-training-settings-search-history" />
+			<id>https://www.theverge.com/?p=1048416</id>
+			<updated>2026-12-01T17:16:34-05:00</updated>
+			<published>2026-12-01T17:15:33-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Google" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Google is rolling out a new setting that lets you block its AI models from training on your activity without turning off your search history, as reported earlier by TechCrunch. It's a reversal of a policy change from earlier this year, which required you to switch off the "Search Services History" option to block AI [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="" data-caption="" data-portal-copyright="Image: The Verge" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2026/01/STK093_GOOGLE_B.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Google is <a href="https://blog.google/products-and-platforms/products/search/search-services-history-controls/">rolling out a new setting</a> that lets you block its AI models from training on your activity without turning off your search history, as reported <a href="https://techcrunch.com/2026/11/30/google-backtracks-on-controversial-ai-training-policy/">earlier by <em>TechCrunch</em></a>. It's a reversal of <a href="https://www.theverge.com/tech/947836/google-search-privacy-settings-images-audio">a policy change</a> from earlier this year, which required you to switch off the "Search Services History" option to block AI training across Google's services, including Search, Maps, Shopping, Flights, News, Hotels, and Translate.</p>
+<p class="wp-block-paragraph">Here's how Google explained the change:</p>
+<blockquote class="wp-block-quote is-layout-flow wp-block-quote-is-layout-flow">
+<p class="wp-block-paragraph">We're introducing a new setting that gives you more granular control over your data. With this update, you can keep your Search Services History on and opt out of having your future …</p></blockquote>
+<p><a href="https://www.theverge.com/tech/1048416/google-ai-training-settings-search-history">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Hayden Field</name>
+			</author>
+			
+			<title type="html"><![CDATA[Anthropic seemed poised to end privacy — then its research dropped]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/ai-artificial-intelligence/1048360/anthropic-seemed-poised-to-end-privacy-then-its-research-dropped" />
+			<id>https://www.theverge.com/?p=1048360</id>
+			<updated>2026-12-01T16:07:43-05:00</updated>
+			<published>2026-12-01T16:07:43-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Anthropic" /><category scheme="https://www.theverge.com" term="Crypto" /><category scheme="https://www.theverge.com" term="Report" /><category scheme="https://www.theverge.com" term="Security" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[For days, the AI world's rumor mill has been running rampant - not about alleged Chinese spies or massive IPOs, but the end of internet encryption as we know it. High-profile commentators feared an internal Anthropic AI model had cracked 2048-bit RSA, an encryption standard vital to internet platforms, financial infrastructure, and cryptocurrency. With the [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="" data-caption="" data-portal-copyright="Image: The Verge" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2026/09/STKS505_QUANTUM_COMPUTING_A.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="has-drop-cap wp-block-paragraph">For days, the AI world's rumor mill has been running rampant - not about alleged Chinese spies or massive IPOs, but the end of internet encryption as we know it. High-profile commentators feared an internal Anthropic AI model had cracked 2048-bit RSA, an encryption standard <a href="https://www.theverge.com/ai-artificial-intelligence/1047388/a-mystery-cybersecurity-paper-is-sowing-panic-in-the-ai-world">vital to internet platforms</a>, financial infrastructure, and cryptocurrency.</p>
+<p class="wp-block-paragraph">With the release of new research, however, Anthropic says the standard underpinning the internet as we know it is safe for now. Instead, internal AI models have flagged a gap in the armor of post-quantum computing, a system scientists had thought was ultra-durable. That's not exactly a <em>good</em> result …</p>
+<p><a href="https://www.theverge.com/ai-artificial-intelligence/1048360/anthropic-seemed-poised-to-end-privacy-then-its-research-dropped">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Emma Roth</name>
+			</author>
+			
+			<title type="html"><![CDATA[Google reportedly plans to ‘fundamentally shift’ Search with AI]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/tech/1048395/google-ai-search-roadmap-report" />
+			<id>https://www.theverge.com/?p=1048395</id>
+			<updated>2026-12-01T15:46:41-05:00</updated>
+			<published>2026-12-01T15:45:10-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Google" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Google plans to turn Search into a "personal knowledge agent" that knows your interests and can take action on your behalf, according to a report from Business Insider. In an internal roadmap outlining plans for 2027 and beyond, Google Search head Liz Reid reportedly says she wants to "fundamentally shift the perception of Google Search [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="The Google logo" data-caption="" data-portal-copyright="Illustration: The Verge" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2025/05/STK093_Google_05.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Google plans to turn Search into a "personal knowledge agent" that knows your interests and can take action on your behalf, <a href="https://www.businessinsider.com/google-search-ai-personal-knowledge-agent-vision-2026-11">according to a report from <em>Business Insider</em></a>. In an internal roadmap outlining plans for 2027 and beyond, Google Search head Liz Reid reportedly says she wants to "fundamentally shift the perception of Google Search as something that now can help you with your more personal questions about life."</p>
+<p class="wp-block-paragraph">As reported by <em>Business Insider</em>, the document says Google aims to make Search better at "learning, advice, and action" by combining its search engine with the capabilities of a chatbot and AI agent. The company also plans to ta …</p>
+<p><a href="https://www.theverge.com/tech/1048395/google-ai-search-roadmap-report">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Jay Peters</name>
+			</author>
+			
+			<title type="html"><![CDATA[Muse Charm launches this week, and it’s going on sale today]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/tech/1037317/meta-muse-charm-ai-agent-gadget-price-release-date" />
+			<id>https://www.theverge.com/?p=1037317</id>
+			<updated>2026-12-01T15:48:00-05:00</updated>
+			<published>2026-12-01T12:34:13-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Gadgets" /><category scheme="https://www.theverge.com" term="Meta" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Meta has revealed that its Muse Charm AI gadget costs $299 and that you can order one right now by asking your Muse AI agent. It will launch in Meta's stores on Thursday, according to Bloomberg. The Muse Charm is a tiny gadget with a screen that resembles something like an AI-focused Tamagotchi. The idea [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="" data-caption="" data-portal-copyright="" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2026/11/lcimg-3879511d-dd3d-430c-8072-616e2dfb3484.jpeg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Meta has revealed that its Muse Charm AI gadget costs $299 and that you can order one right now by asking your Muse AI agent. It will launch in Meta's stores on Thursday, <a href="https://www.bloomberg.com/news/articles/2026-12-01/meta-muse-charm-review-299-ai-gadget-is-poised-to-rival-smartphone">according to <em>Bloomberg</em></a>.</p>
+<p class="wp-block-paragraph">The Muse Charm is a tiny gadget with a screen that resembles something like an AI-focused Tamagotchi. The idea is that you use the gadget to chat with your Muse AI agent instead of having to pull out your phone, type chats into an app or browser, or use smart glasses.</p>
+<p class="wp-block-paragraph">The Muse Charm is compatible with iPhone and Android. However, the Muse Charm comes with 12 months of Verizon 5G service at no extra charge so that you can use it while away from your …</p>
+<p><a href="https://www.theverge.com/tech/1037317/meta-muse-charm-ai-agent-gadget-price-release-date">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Emma Roth</name>
+			</author>
+			
+			<title type="html"><![CDATA[Read Jensen Huang’s opening remarks to Congress: ‘I made serious mistakes’]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/tech/1048093/nvidia-jensen-huang-opening-remarks-congress" />
+			<id>https://www.theverge.com/?p=1048093</id>
+			<updated>2026-12-01T10:55:41-05:00</updated>
+			<published>2026-12-01T10:21:28-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="Nvidia" /><category scheme="https://www.theverge.com" term="Policy" /><category scheme="https://www.theverge.com" term="Politics" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Nvidia CEO Jensen Huang says he "did not believe" Alice Huang was a spy or a Chinese asset during his "interactions" with her. Huang shared the opening remarks today as part of his testimony on Capitol Hill, where lawmakers will question him over the national security concerns posed by his relationship with the former Megaspeed [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="A photo of Jensen Huang at Capitol Hill" data-caption="" data-portal-copyright="Photo: Kent Nishimura / AFP via Getty Images" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2026/12/gettyimages-2307195070.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Nvidia CEO Jensen Huang says he "did not believe" Alice Huang was a spy or a Chinese asset during his "interactions" with her. Huang shared the opening remarks today as part of his testimony on Capitol Hill, where lawmakers will question him over the national security concerns posed by his relationship with the former Megaspeed executive.</p>
+<p class="wp-block-paragraph">His statement says that he "never received" a "defensive intelligence briefing" about Alice Huang from the US government. Last month, <a href="https://www.theverge.com/ai-artificial-intelligence/1031689/jensen-huang-nvidia-ceo-resigns">Huang stepped down as</a> CEO of Nvidia after reports suggested he had an extramarital affair with Alice Huang - an alleged Chinese spy - and two Nvidia employees, including hea …</p>
+<p><a href="https://www.theverge.com/tech/1048093/nvidia-jensen-huang-opening-remarks-congress">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Emma Roth</name>
+			</author>
+			
+			<title type="html"><![CDATA[Nvidia reveals AI servers designed for SpaceX satellites that will launch next year]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/tech/1047999/spacex-nvidia-gpus-ai-data-centers-space" />
+			<id>https://www.theverge.com/?p=1047999</id>
+			<updated>2026-12-01T09:55:32-05:00</updated>
+			<published>2026-12-01T09:55:32-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="Nvidia" /><category scheme="https://www.theverge.com" term="Science" /><category scheme="https://www.theverge.com" term="Space" /><category scheme="https://www.theverge.com" term="SpaceX" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Nvidia says it worked with SpaceX to co-design a new Kyber Galaxy AI server setup that can connect 72 Nvidia Rubin GPUs and 36 Vera CPUs in space. They say it fits the same compute density of servers made to operate on the ground into a package that's one-third of the space, built for cableless, [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="" data-caption="" data-portal-copyright="" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2025/11/STK083_NVIDIA_2_A.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Nvidia says it worked with SpaceX to co-design a new Kyber Galaxy AI server setup that can connect 72 Nvidia Rubin GPUs and 36 Vera CPUs in space. <a href="https://nvidianews.nvidia.com/news/nvidia-launches-vera-rubin-nvl72-space-computing-platform-in-partnership-with-spacex">They say it fits the same compute density</a> of servers made to operate on the ground into a package that's one-third of the space, built for cableless, radiation-tolerant satellite data centers where "liquid-cooling loops and deployable radiators release heat into the vacuum of space."</p>
+<p class="wp-block-paragraph">The Kyber Galaxy AI system will be part of SpaceX's Starmind initiative - a plan to launch a constellation of up to 1 million AI data center satellites. After <a href="https://www.theverge.com/science/1042278/spacex-fcc-starmind-ai-space-data-centers">receiving approval</a> from the Federal Communications Commis …</p>
+<p><a href="https://www.theverge.com/tech/1047999/spacex-nvidia-gpus-ai-data-centers-space">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Jess Weatherbed</name>
+			</author>
+			
+			<title type="html"><![CDATA[Valve cancels indie game showcase amid a deluge of AI slop]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/games/1047879/steam-next-fest-february-2027-canceled-ai-slop" />
+			<id>https://www.theverge.com/?p=1047879</id>
+			<updated>2026-12-01T06:48:41-05:00</updated>
+			<published>2026-12-01T06:48:41-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Entertainment" /><category scheme="https://www.theverge.com" term="Gaming" /><category scheme="https://www.theverge.com" term="PC Gaming" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Valve has canceled the Steam Next Fest event it had scheduled for February 2027, as it struggles to accommodate a "substantial increase in games and related content". In its announcement, Valve said it needs time to improve its build review process around a significant influx in game submissions, and is instead shifting focus to ensure [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="The Steam brand logo against a blue and black backdrop" data-caption="" data-portal-copyright="Image: The Verge" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/chorus/uploads/chorus_asset/file/24062777/STK138_Stream_Kradtke_02.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Valve has canceled the Steam Next Fest event it had scheduled for February 2027, as it struggles to accommodate a "substantial increase in games and related content". <a href="https://steamcommunity.com/groups/steamworks/announcements/detail/696530069632320392?utm_source=SteamDB">In its announcement</a>, Valve said it needs time to improve its build review process around a significant influx in game submissions, and is instead shifting focus to ensure the June 2027 Next Fest edition goes smoothly.</p>
+<p class="wp-block-paragraph">Steam's weeklong Next Fest events are a popular showcase for indie developers which provide hundreds of playable demos for upcoming game releases. The February cancelation announcement follows indie game developers reporting that they were <a href="https://www.theverge.com/games/1025596/valve-steam-indie-games-missing-launch-dates">missing their planned l …</a></p>
+<p><a href="https://www.theverge.com/games/1047879/steam-next-fest-february-2027-canceled-ai-slop">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Hayden Field</name>
+			</author>
+			
+			<title type="html"><![CDATA[Anthropic says its AI hasn’t broken current encryption standards]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/ai-artificial-intelligence/1047388/a-mystery-cybersecurity-paper-is-sowing-panic-in-the-ai-world" />
+			<id>https://www.theverge.com/?p=1047388</id>
+			<updated>2026-11-30T19:27:32-05:00</updated>
+			<published>2026-11-30T18:06:28-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Analysis" /><category scheme="https://www.theverge.com" term="Anthropic" /><category scheme="https://www.theverge.com" term="Report" />
+							<summary type="html"><![CDATA[Early Sunday morning (or late Saturday night), Anthropic software engineer Steve Weis posted a cryptic message on X: "Cryptography Incident Review Group," followed by a link to a bare-bones website. The site listed "a group of cryptographers" from institutions like Stanford, MIT, and IBM Research, whose goal was dealing with advances in the field, including [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="Illustration of a closed combination lock turning into pixels, implying a data breach or a lack of security." data-caption="" data-portal-copyright="Illustration by Cath Virginia / The Verge | Photo from Getty Images" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/chorus/uploads/chorus_asset/file/25299208/STK453_PRIVACY_E_CVirginia.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">Early Sunday morning (or late Saturday night), Anthropic software engineer Steve Weis <a href="https://x.com/sweis/status/2126956656768799014">posted</a> a cryptic message on X: "Cryptography Incident Review Group," followed by a link to a bare-bones <a href="https://cirg.org/">website</a>. The site listed "a group of cryptographers" from institutions like Stanford, MIT, and IBM Research, whose goal was dealing with advances in the field, including how to disclose a high-profile "break" in today's encryption methods. The only other information was a placeholder link to a statement that hadn't yet been published (and <a href="https://cirg.org/statements/1/">has since</a> appeared on the website).</p>
+<p class="wp-block-paragraph">Despite how little information it delivered, the post's initial impact was explos …</p>
+<p><a href="https://www.theverge.com/ai-artificial-intelligence/1047388/a-mystery-cybersecurity-paper-is-sowing-panic-in-the-ai-world">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Emma Roth</name>
+			</author>
+			
+			<title type="html"><![CDATA[The College Board says SAT test taker data was breached with help from AI]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/ai-artificial-intelligence/1047164/sat-ai-data-breach" />
+			<id>https://www.theverge.com/?p=1047164</id>
+			<updated>2026-11-30T15:32:52-05:00</updated>
+			<published>2026-11-30T15:32:52-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="Security" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[The College Board says it suffered a data breach that exposed the names and email addresses belonging to students and professionals connected to its SAT and Advanced Placement tests, as reported earlier by NPR. In a blog post, the College Board says the attacker may have used "sophisticated AI tools" to access systems used to [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="laptop with an apple on a stack of books" data-caption="" data-portal-copyright="Image: The Verge" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2025/09/STK483_EDUCATION_D.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="wp-block-paragraph">The College Board says it suffered a data breach that exposed the names and email addresses belonging to students and professionals connected to its SAT and Advanced Placement tests, as <a href="https://www.npr.org/2026/11/29/nx-s1-6057155/college-board-hackers-ai-access-student-accounts">reported earlier by NPR</a>. In <a href="https://newsroom.collegeboard.org/securityupdate">a blog post</a>, the College Board says the attacker may have used "sophisticated AI tools" to access systems used to create accounts and apply for financial aid.</p>
+<p class="wp-block-paragraph">"We have no evidence of improper access to our repository of test scores and content," the College Board says, adding that the attacker may have submitted password reset requests "in some cases."</p>
+<p class="wp-block-paragraph">The College Board tells NPR that the incident "has the markings of being facil …</p>
+<p><a href="https://www.theverge.com/ai-artificial-intelligence/1047164/sat-ai-data-breach">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Jess Weatherbed</name>
+			</author>
+			
+			<title type="html"><![CDATA[OpenAI countersues Apple for allegedly stealing trade secrets]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/ai-artificial-intelligence/1046922/openai-apple-trade-secrets-countersuit" />
+			<id>https://www.theverge.com/?p=1046922</id>
+			<updated>2026-11-30T14:14:07-05:00</updated>
+			<published>2026-11-30T14:14:07-05:00</published>
+			<category scheme="https://www.theverge.com" term="AI" /><category scheme="https://www.theverge.com" term="Apple" /><category scheme="https://www.theverge.com" term="Law" /><category scheme="https://www.theverge.com" term="News" /><category scheme="https://www.theverge.com" term="OpenAI" /><category scheme="https://www.theverge.com" term="Policy" /><category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[Apple sued OpenAI for allegedly stealing trade secrets a few months ago, and now OpenAI has responded, claiming that Apple stole confidential information through a former OpenAI employee. In the countersuit filed in California on Friday, the ChatGPT maker also accused Apple of hindering competition, undermining supplier relationships with "threats and coercion," and using unfair [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="Sam Altman and John Ternus on a graphic grungey background." data-caption="I think we’ve heard this one before. | Image: Cath Virginia / The Verge, Getty Images" data-portal-copyright="Image: Cath Virginia / The Verge, Getty Images" data-has-syndication-rights="1" src="https://platform.theverge.com/wp-content/uploads/sites/2/2026/08/STKS531_APPLE_V_OPEN_AI2_C.jpg?quality=90&#038;strip=all&#038;crop=0,0,100,100" />
+	<figcaption>
+	I think we’ve heard this one before. | Image: Cath Virginia / The Verge, Getty Images	</figcaption>
+</figure>
+<p class="wp-block-paragraph">Apple sued OpenAI for allegedly stealing trade secrets a few months ago, and now OpenAI has responded, claiming that Apple stole confidential information through a former OpenAI employee. <a href="https://storage.courtlistener.com/recap/gov.uscourts.cand.474095/gov.uscourts.cand.474095.217.0.pdf">In the countersuit</a> filed in California on Friday, the ChatGPT maker also accused Apple of hindering competition, undermining supplier relationships with "threats and coercion," and using unfair staffing policies to prevent employees from jumping ship.</p>
+<p class="wp-block-paragraph">In July Apple alleged that former engineers who joined OpenAI <a href="https://www.theverge.com/tech/964843/apple-openai-lawsuit-wildest-claims">stole Apple's trade secrets</a> to advance plans for OpenAI's first AI hardware device. The two companies have <a href="https://www.theverge.com/tech/987575/apple-openai-destroying-evidence-trade-secrets-lawsuit">traded</a> blows <a href="https://www.theverge.com/ai-artificial-intelligence/1011771/openai-agrees-not-to-use-trade-secrets-it-allegedly-took-from-apple">over the</a> accusations <a href="https://www.theverge.com/tech/976042/openai-apple-trade-secrets-lawsuit-dismissal-request">ever  …</a></p>
+<p><a href="https://www.theverge.com/ai-artificial-intelligence/1046922/openai-apple-trade-secrets-countersuit">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+	</feed>

@@ -63,7 +63,10 @@ impl Game {
 /// What the wall shows for one team.
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct TeamView {
+    /// The config's name: the key that ties this view to its `[[sports.team]]`.
     pub name: String,
+    /// What the wall shows: the team's `label`, else its name.
+    pub label: String,
     pub short: String,
     pub logo: Option<String>,
     /// A live game, or one that finished within `final_hours`.

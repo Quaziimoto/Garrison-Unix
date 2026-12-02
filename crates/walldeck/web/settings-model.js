@@ -8,7 +8,7 @@
     errors: "Errors",
     sports: "Sports",
     github: "GitHub",
-    news: "News (coming soon)",
+    news: "News",
   };
 
   /** ESPN league paths people are likely to want. Any other ESPN path also works. */
@@ -134,6 +134,10 @@
       else if (repos.has(n)) out.push(`GitHub repo "${n}" is listed twice.`);
       repos.add(n);
     }
+    dupes((cfg.news && cfg.news.feed) || [], "news feed");
+    for (const f of (cfg.news && cfg.news.feed) || []) {
+      if (!/^https?:\/\//.test((f.url || "").trim())) out.push(`News feed "${f.name}" needs an address starting with http:// or https://.`);
+    }
     if (!(cfg.display.panels || []).length) out.push("Turn on at least one panel, or the wall will be empty.");
     return out;
   }
@@ -143,7 +147,10 @@
     return JSON.stringify(cfg);
   }
 
+  const TOPICS = [["tech", "Tech"], ["ai", "AI"], ["linux", "Linux"], ["security", "Security"]];
+
   const api = {
+    TOPICS,
     PANEL_LABELS, LEAGUES, leagueLabel, parsePorts, splitList, move,
     panelRows, panelsFromRows, cleanHost, newHost, quickProblems, fingerprint,
   };

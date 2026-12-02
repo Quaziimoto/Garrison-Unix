@@ -68,6 +68,12 @@ test("quickProblems checks GitHub repo names", () => {
   ]);
 });
 
+test("quickProblems checks news feeds", () => {
+  const cfg = { display: { panels: ["news"] }, host: [], checkin: [], sports: { team: [] },
+    news: { feed: [{ name: "LWN", url: "https://lwn.net/headlines/newrss" }, { name: "Bad", url: "lwn.net" }] } };
+  assert.deepEqual(SM.quickProblems(cfg), ['News feed "Bad" needs an address starting with http:// or https://.']);
+});
+
 test("league labels", () => {
   assert.equal(SM.leagueLabel("soccer/eng.1"), "Premier League");
   assert.equal(SM.leagueLabel("soccer/fra.1"), "soccer/fra.1");

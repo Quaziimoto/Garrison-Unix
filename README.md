@@ -4,7 +4,7 @@ The homelab's wall TV: server health, errors from every machine, GitHub, sports 
 news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
 a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
 
-Status: phase 6, servers, errors from every machine, sports and GitHub. News comes next.
+Status: phase 7, every panel from the plan: servers, errors from every machine, sports, GitHub and news. Phase 8 (night mode, pixel shift, backups) is next.
 
 ## Try it on your own machine
 
@@ -111,6 +111,26 @@ your review (and the oldest one) and your own open PRs.
 
 `cargo test -p walldeck-core live_github -- --ignored --nocapture` checks it against
 GitHub for real (anonymous, 2 requests).
+
+## News
+
+`[[news.feed]]` entries (or the News section in `/settings`): any RSS or Atom feed, with a
+topic (tech, AI, Linux, security) and optional keywords to keep or skip. walldeck keeps
+the newest `per_feed` headlines from each, drops anything older than `max_age_hours`,
+shows a story carried by several feeds once ("Phoronix +1") and lifts it up, then pages
+through the list every `rotate_seconds`. The example config starts with eleven feeds,
+all checked working on 1 Dec 2026; CISA is filtered to Known Exploited Vulnerabilities
+and Emergency Directives.
+
+`cargo test -p walldeck-core live_news -- --ignored --nocapture` fetches every feed in the
+example config.
+
+## Layout
+
+Panels keep fixed places so the eye learns them: servers on the left, errors and sports
+on the right. GitHub or news on its own goes under the servers; with every panel on, the
+wall uses three columns (servers | errors over GitHub | sports over news), because five
+full-size panels don't fit 1080 rows otherwise.
 
 ## Commands
 

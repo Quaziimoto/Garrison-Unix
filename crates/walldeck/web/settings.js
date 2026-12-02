@@ -204,6 +204,8 @@ function sportsSection() {
         el("div", { class: "item-head" }, el("strong", {}, t.name || "(no name)"), ...itemButtons(teams, i, redraw, "team")),
         el("div", { class: "grid" },
           field("Name", text(t.name, (v) => (t.name = v))),
+          field("Short name on the wall", text(t.label, (v) => (t.label = v.trim() || null), { placeholder: t.name || "" }),
+            "e.g. Cavs. Leave empty to use the name."),
           field("Data from", select(t.provider, [["espn", "ESPN (NFL, NBA, MLB, NHL, soccer)"], ["pandascore", "PandaScore (esports)"]],
             (v) => { t.provider = v; redraw(); })),
           field("Team id", text(t.id, (v) => (t.id = v)), espn ? "Abbreviation like cle, or ESPN's number (Tottenham is 367)." : "PandaScore slug, e.g. team-spirit."),
@@ -246,6 +248,32 @@ function githubSection() {
   ]);
 }
 
+function newsSection() {
+  const n = draft.news;
+  const feeds = n.feed;
+  return section("News", "Headlines from RSS or Atom feeds, newest first. A story several feeds carry is shown once.", (redraw) => [
+    feeds.length ? null : el("p", { class: "empty" }, "No feeds yet."),
+    ...feeds.map((f, i) => el("div", { class: "item" },
+      el("div", { class: "item-head" }, el("strong", {}, f.name || "(no name)"), ...itemButtons(feeds, i, redraw, "feed")),
+      el("div", { class: "grid" },
+        field("Name", text(f.name, (v) => (f.name = v))),
+        field("Topic", select(f.topic || "tech", SM.TOPICS, (v) => (f.topic = v))),
+        field("Feed address", text(f.url, (v) => (f.url = v.trim()), { placeholder: "https://…/feed" }), "The RSS or Atom link, not the website.", true),
+        field("Only headlines containing", text((f.include || []).join(", "), (v) => (f.include = SM.splitList(v))),
+          "Comma-separated, any case. Empty keeps everything."),
+        field("Skip headlines containing", text((f.exclude || []).join(", "), (v) => (f.exclude = SM.splitList(v))),
+          "Comma-separated, any case.")))),
+    el("button", { type: "button", onclick: () => {
+      feeds.push({ name: "New feed", url: "", topic: "tech", include: [], exclude: [] }); redraw(); changed();
+    } }, "+ Add feed"),
+    el("div", { class: "grid", style: "margin-top:14px" },
+      field("Check every (minutes)", number(n.poll_minutes, (v) => (n.poll_minutes = v), { min: 5 })),
+      field("Hide after (hours)", number(n.max_age_hours, (v) => (n.max_age_hours = v), { min: 1 })),
+      field("Headlines per feed", number(n.per_feed, (v) => (n.per_feed = v), { min: 1, max: 50 }), "So a busy feed can't crowd out the rest."),
+      field("Turn the page every (seconds)", number(n.rotate_seconds, (v) => (n.rotate_seconds = v), { min: 5, max: 120 }))),
+  ]);
+}
+
 function advancedSection() {
   const i = draft.intervals;
   const t = draft.thresholds;
@@ -285,7 +313,7 @@ function notice(kind, title, items) {
 }
 
 function render() {
-  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), advancedSection());
+  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), newsSection(), advancedSection());
   changed();
 }
 

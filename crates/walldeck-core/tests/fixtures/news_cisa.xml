@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xml:base="https://www.cisa.gov/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>All CISA Advisories</title>
+    <link>https://www.cisa.gov/</link>
+    <description></description>
+    <language>en</language>
+    
+    <item>
+  <title>Nextgen Healthcare Mirth Connect</title>
+  <link>https://www.cisa.gov/news-events/ics-medical-advisories/icsma-26-335-01</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 01 Dec 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25869</guid>
+    </item>
+<item>
+  <title>OFFIS DCMTK (DICOM Toolkit)</title>
+  <link>https://www.cisa.gov/news-events/ics-medical-advisories/icsma-26-335-02</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 01 Dec 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25870</guid>
+    </item>
+<item>
+  <title>WAGO OS Linux</title>
+  <link>https://www.cisa.gov/news-events/ics-advisories/icsa-26-335-01</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 01 Dec 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25868</guid>
+    </item>
+<item>
+  <title>CISA Adds Two Known Exploited Vulnerabilities to Catalog</title>
+  <link>https://www.cisa.gov/news-events/alerts/2026/11/30/cisa-adds-two-known-exploited-vulnerabilities-catalog</link>
+  <description>trimmed</description>
+  <pubDate>Mon, 30 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25866</guid>
+    </item>
+<item>
+  <title>Defending Against Malicious Use of Agentic Offensive Frameworks</title>
+  <link>https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks</link>
+  <description>trimmed</description>
+  <pubDate>Mon, 30 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25839</guid>
+    </item>
+<item>
+  <title>CISA Adds Three Known Exploited Vulnerabilities to Catalog</title>
+  <link>https://www.cisa.gov/news-events/alerts/2026/11/27/cisa-adds-three-known-exploited-vulnerabilities-catalog</link>
+  <description>trimmed</description>
+  <pubDate>Fri, 27 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25863</guid>
+    </item>
+<item>
+  <title>CISA Adds 10 Known Exploited Vulnerabilities to Catalog</title>
+  <link>https://www.cisa.gov/news-events/alerts/2026/11/25/cisa-adds-10-known-exploited-vulnerabilities-catalog</link>
+  <description>trimmed</description>
+  <pubDate>Wed, 25 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25859</guid>
+    </item>
+<item>
+  <title>CISA Adds Three Known Exploited Vulnerabilities to Catalog</title>
+  <link>https://www.cisa.gov/news-events/alerts/2026/11/24/cisa-adds-three-known-exploited-vulnerabilities-catalog</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 24 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25848</guid>
+    </item>
+<item>
+  <title>Danfoss AK-SM 8xxA Series</title>
+  <link>https://www.cisa.gov/news-events/ics-advisories/icsa-26-328-03</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 24 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25842</guid>
+    </item>
+<item>
+  <title>AutomationDirect C-More EA9 Programming Software</title>
+  <link>https://www.cisa.gov/news-events/ics-advisories/icsa-26-328-01</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 24 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25840</guid>
+    </item>
+<item>
+  <title>Schneider Electric EcoStruxure Power Build Rapsody software</title>
+  <link>https://www.cisa.gov/news-events/ics-advisories/icsa-26-328-02</link>
+  <description>trimmed</description>
+  <pubDate>Tue, 24 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25841</guid>
+    </item>
+<item>
+  <title>CISA Adds Two Known Exploited Vulnerabilities to Catalog</title>
+  <link>https://www.cisa.gov/news-events/alerts/2026/11/23/cisa-adds-two-known-exploited-vulnerabilities-catalog</link>
+  <description>trimmed</description>
+  <pubDate>Mon, 23 Nov 26 12:00:00 +0000</pubDate>
+    <dc:creator>CISA</dc:creator>
+    <guid isPermaLink="false">/node/25838</guid>
+    </item></channel></rss>

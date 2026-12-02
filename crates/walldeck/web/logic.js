@@ -5,7 +5,7 @@
   const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "CHECKING" };
 
   /** Panels the page knows how to draw; later phases add to this. */
-  const IMPLEMENTED = ["servers", "errors", "sports", "github"];
+  const IMPLEMENTED = ["servers", "errors", "sports", "github", "news"];
 
   /** Error rows that fit the panel; the rest are counted as "+N more". */
   const MAX_ERROR_ROWS = 6;
@@ -125,10 +125,32 @@
     const has = (p) => panels.includes(p);
     const right = ["errors", "sports"].filter(has);
     let bottom = ["github", "news"].filter(has);
-    // GitHub on its own goes under the servers: a full-width bottom row for one panel
-    // would squeeze the right column, while the servers column has room to spare
-    const githubUnderServers = has("servers") && right.length > 0 && bottom.length === 1 && bottom[0] === "github";
-    if (githubUnderServers) bottom = [];
+
+    // Servers beside both a right-hand panel and both bottom panels don't fit 1080 rows:
+    // three columns instead, servers full height, then errors over GitHub, sports over news.
+    if (has("servers") && right.length && bottom.length === 2) {
+      const mid = has("errors") ? "errors" : "github";
+      const far = has("sports") ? "sports" : "news";
+      const serversShare = Math.max(30, serversWidth - 20);
+      const rest = (100 - serversShare) / 2;
+      return {
+        areas: `"servers ${mid} ${far}" "servers github news"`,
+        columns: `${serversShare}fr ${rest}fr ${rest}fr`,
+        // the top row fits errors and sports (sports needs its whole card and team list),
+        // up to 60%; GitHub and news share what's left
+        rows: "fit-content(60%) 1fr",
+        shown: ["servers", ...new Set([mid, far, "github", "news"])],
+        serversShareRow: true,
+        githubUnderServers: false,
+        threeColumns: true,
+      };
+    }
+
+    // GitHub or news on its own goes under the servers: a full-width bottom row for one
+    // panel would squeeze the right column, while the servers column has room to spare
+    const underServers = has("servers") && right.length > 0 && bottom.length === 1 ? bottom[0] : null;
+    const githubUnderServers = underServers !== null;
+    if (underServers) bottom = [];
 
     const rows = []; // [cells, size]
     let cols = 1;
@@ -136,7 +158,7 @@
       cols = 2;
       // sports sizes to its content when it shares the right column; the rest share what's left
       for (const r of right) rows.push([["servers", r], r === "sports" && right.length > 1 ? "auto" : "1fr"]);
-      if (githubUnderServers) rows.push([["github", right[right.length - 1]], "auto"]);
+      if (underServers) rows.push([[underServers, right[right.length - 1]], "auto"]);
     } else if (has("servers")) {
       cols = bottom.length > 1 ? 2 : 1;
       rows.push([Array(cols).fill("servers"), "1fr"]);
@@ -147,7 +169,7 @@
       cols = Math.max(bottom.length, 1);
     }
     if (bottom.length) rows.push([bottom.length === cols ? bottom : Array(cols).fill(bottom[0]), rows.length ? "0.55fr" : "1fr"]);
-    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false, githubUnderServers: false };
+    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false, githubUnderServers: false, threeColumns: false };
 
     return {
       areas: rows.map(([cells]) => `"${cells.join(" ")}"`).join(" "),
@@ -156,8 +178,9 @@
       shown: [...new Set(rows.flatMap(([cells]) => cells))],
       // servers get fewer tile columns when another panel sits beside them
       serversShareRow: rows.some(([cells]) => cells.includes("servers") && new Set(cells).size > 1),
-      // the servers panel is shorter, so its tiles need to be compact sooner
+      // a panel sits under the servers, so their tiles need to be compact sooner
       githubUnderServers,
+      threeColumns: false,
     };
   }
 
@@ -314,7 +337,7 @@
 
   /** One line per team: result, live score or next game. */
   function teamLine(t, now) {
-    const base = { name: t.name, short: t.short, logo: t.logo };
+    const base = { name: t.label || t.name, short: t.short, logo: t.logo };
     const cur = t.current;
     if (cur && cur.state === "live") {
       const o = ours(cur), x = theirs(cur);
@@ -388,25 +411,54 @@
         when: top ? fmtAgo(now - top.updated_at) : "",
       };
     });
-    const prs = [];
+    // one line, counts first, so the repos above keep the room
+    const parts = [];
     const rr = gh.review_requested;
+    let oldestText = "";
     if (rr && rr.count) {
       const o = rr.oldest;
-      let oldest = "";
       if (o) {
         const age = now - o.created_at;
         const waited = age >= DAY ? `${Math.floor(age / DAY)} day${age >= 2 * DAY ? "s" : ""}` : fmtDuration(age);
-        oldest = ` · oldest waiting ${waited}: ${o.title} (${o.repo.split("/")[1] || o.repo} #${o.number})`;
+        oldestText = `oldest waiting ${waited}: ${o.title} (${o.repo.split("/")[1] || o.repo} #${o.number})`;
       }
-      prs.push({ kind: "review", text: `${rr.count} review${rr.count === 1 ? "" : "s"} waiting on you${oldest}` });
+      parts.push(`${rr.count} review${rr.count === 1 ? "" : "s"} waiting on you`);
     } else if (rr) {
-      prs.push({ kind: "calm", text: "No reviews waiting on you" });
+      parts.push("No reviews waiting on you");
     }
-    if (gh.mine && gh.mine.count) prs.push({ kind: "mine", text: `You have ${gh.mine.count} open pull request${gh.mine.count === 1 ? "" : "s"}` });
+    if (gh.mine && gh.mine.count) parts.push(`${gh.mine.count} of yours open`);
+    if (oldestText) parts.push(oldestText);
+    const prs = parts.length ? [{ kind: rr && rr.count ? "review" : "calm", text: parts.join(" · ") }] : [];
     const src = state.sources.github;
     const broken = !!(src && src.last_error && isStale(src, now));
     return { rows, prs, note: gh.note, broken, error: broken ? src.last_error : null,
       failing: rows.filter((r) => r.state === "failing").length };
+  }
+
+  const TOPIC_LABEL = { tech: "Tech", ai: "AI", linux: "Linux", security: "Security" };
+
+  /**
+   * One page of headlines. Pages turn every rotate_seconds, worked out from the clock so
+   * a redraw never resets it and no headline sits still for long.
+   */
+  function newsModel(state, now, perPage) {
+    const n = state.news || { headlines: [], rotate_seconds: 12, failing: [] };
+    const all = n.headlines;
+    const pages = Math.max(1, Math.ceil(all.length / perPage));
+    const page = Math.floor(now / Math.max(5, n.rotate_seconds || 12)) % pages;
+    const items = all.slice(page * perPage, page * perPage + perPage).map((h) => ({
+      title: h.title,
+      source: h.also && h.also.length ? `${h.source} +${h.also.length}` : h.source,
+      topic: h.topic,
+      label: TOPIC_LABEL[h.topic] || h.topic,
+      ago: fmtAgo(now - h.published),
+    }));
+    const src = state.sources.news;
+    const broken = !!(src && src.last_error && isStale(src, now));
+    let note = null;
+    if (broken) note = { warn: true, text: `Can't read the feeds: ${src.last_error}` };
+    else if (n.failing && n.failing.length) note = { warn: true, text: `Not updating: ${n.failing.map(([name]) => name).join(", ")}` };
+    return { items, page, pages, total: all.length, note, broken };
   }
 
   /** SVG path for a sparkline in a w×h box, 0 to 100 %. */
@@ -425,7 +477,7 @@
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
     gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
-    fmtWhen, countdown, teamLine, featured, sportsModel, githubModel,
+    fmtWhen, countdown, teamLine, featured, sportsModel, githubModel, newsModel,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WD = api;

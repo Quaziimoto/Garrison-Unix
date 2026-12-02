@@ -47,6 +47,7 @@ pub async fn fetch_team(
     use crate::sports::{TeamView, espn, pandascore, pick};
     let mut view = TeamView {
         name: team.name.clone(),
+        label: team.wall_name(),
         short: team.name.clone(),
         ..Default::default()
     };

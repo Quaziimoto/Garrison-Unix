@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+    <channel>
+        <title>The Record from Recorded Future News</title>
+        <link>https://therecord.media/feed</link>
+        <description>The Record by Recorded Future News gives exclusive, behind-the-scenes access to leaders, policymakers, researchers, and the shadows of the cyber underground.</description>
+        <lastBuildDate>Tue, 01 Dec 2026 19:30:00 GMT</lastBuildDate>
+        <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
+        <generator>The Record from Recorded Future News</generator>
+        <language>en</language>
+        <copyright>Copyright © 2026 | The Record from Recorded Future News</copyright>
+        <item>
+            <title><![CDATA[Russia’s VK sneaks back onto App Store disguised as an app for dog owners]]></title>
+            <link>https://therecord.media/vkontakte-sneaks-back-onto-app-store-dog-owner-app</link>
+            <guid>https://therecord.media/vkontakte-sneaks-back-onto-app-store-dog-owner-app</guid>
+            <pubDate>Tue, 01 Dec 2026 19:30:00 GMT</pubDate>
+            <description><![CDATA[VKontakte, often described as Russia’s equivalent of Facebook, returned to the App Store disguised as an app for dog owners. The company called it the “biggest update yet.” ]]></description>
+            <category>News</category>
+            <category>Industry</category>
+            <enclosure url="http://cms.therecord.media/uploads/dog_VK_logo_natalie_kinnear_ZUV_Savj7_Fb0_unsplash_776e580eca.jpg" length="0" type="image/jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Italian security firm fined for alleged secret tracking of workers’ geolocations]]></title>
+            <link>https://therecord.media/securitalia-italy-security-company-fined-tracking-workers</link>
+            <guid>https://therecord.media/securitalia-italy-security-company-fined-tracking-workers</guid>
+            <pubDate>Tue, 01 Dec 2026 19:25:00 GMT</pubDate>
+            <description><![CDATA[Italy's Privacy Guarantor said security provider Sicuritalia broke worker protection laws by automatically detecting their geographic location every two minutes without proper disclosure.]]></description>
+            <category>News Briefs</category>
+            <category>News</category>
+            <category>Privacy</category>
+            <category>Industry</category>
+            <enclosure url="http://cms.therecord.media/uploads/securitalia_911713930_1746266787293666_5455396684289257185_n_777d83ace1.jpg" length="0" type="image/jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Government systems in Illinois, Alabama taken down after cybersecurity incidents]]></title>
+            <link>https://therecord.media/cyberattacks-at-cook-county-circuit-court-alabama-pension-site</link>
+            <guid>https://therecord.media/cyberattacks-at-cook-county-circuit-court-alabama-pension-site</guid>
+            <pubDate>Tue, 01 Dec 2026 18:39:00 GMT</pubDate>
+            <description><![CDATA[Cook County Illinois' Circuit Court faced a cyberattack and subsequent disruptions on Thanksgiving, and Alabama's state pension system had to take its site offline.]]></description>
+            <category>Government</category>
+            <category>Cybercrime</category>
+            <category>News</category>
+            <enclosure url="http://cms.therecord.media/uploads/Gavel_ad24c2dc81.jpg" length="0" type="image/jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Tech startup founders get FBI warning about emerging crypto theft scam]]></title>
+            <link>https://therecord.media/tech-startup-founders-crypto-scam-fbi-warning</link>
+            <guid>https://therecord.media/tech-startup-founders-crypto-scam-fbi-warning</guid>
+            <pubDate>Tue, 01 Dec 2026 18:09:00 GMT</pubDate>
+            <description><![CDATA[Cryptocurrency fraudsters are targeting tech startup founders by learning from public data about them, earning their trust and then finalizing with a meeting in-person, the FBI says.]]></description>
+            <category>Cybercrime</category>
+            <category>News</category>
+            <category>Industry</category>
+            <enclosure url="http://cms.therecord.media/uploads/handshake_getty_images_9_N_Yi023w_Loc_unsplash_7c515fb9ec.jpg" length="0" type="image/jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[CISA responding to ‘numerous’ AI attacks on federal, state agencies]]></title>
+            <link>https://therecord.media/cisa-says-numerous-attacks-on-govs-artex-cairn-aofs</link>
+            <guid>https://therecord.media/cisa-says-numerous-attacks-on-govs-artex-cairn-aofs</guid>
+            <pubDate>Tue, 01 Dec 2026 16:59:00 GMT</pubDate>
+            <description><![CDATA[The federal cyber agency published a brief advisory on agentic offensive frameworks (AOFs), saying it has observed platforms like Artex and Cairn used in a range of attacks on government agencies.]]></description>
+            <category>Technology</category>
+            <category>Government</category>
+            <category>News</category>
+            <enclosure url="http://cms.therecord.media/uploads/cisa_logo_red_1daff5a43f.jpg" length="0" type="image/jpg"/>
+        </item>
+    </channel>
+</rss><!-- generated at 2026-12-02T00:33:54.532Z -->

@@ -69,18 +69,19 @@ fn role(sc: Scenario, name: &str) -> Role {
 
 fn demo_teams() -> Vec<crate::config::SportsTeam> {
     use crate::config::{SportsProvider::*, SportsTeam};
-    let t = |name: &str, provider, id: &str| SportsTeam {
+    let t = |name: &str, provider, id: &str, label: &str| SportsTeam {
         name: name.into(),
         provider,
         id: id.into(),
         leagues: vec!["demo/demo".into()],
+        label: Some(label.into()),
     };
     vec![
-        t("Cleveland Browns", Espn, "cle"),
-        t("Cleveland Cavaliers", Espn, "cle"),
-        t("Cleveland Guardians", Espn, "cle"),
-        t("Tottenham Hotspur", Espn, "367"),
-        t("Team Spirit", Pandascore, "team-spirit"),
+        t("Cleveland Browns", Espn, "cle", "Browns"),
+        t("Cleveland Cavaliers", Espn, "cle", "Cavs"),
+        t("Cleveland Guardians", Espn, "cle", "Guardians"),
+        t("Tottenham Hotspur", Espn, "367", "Spurs"),
+        t("Team Spirit", Pandascore, "team-spirit", "Spirit"),
     ]
 }
 
@@ -116,6 +117,11 @@ fn demo_sports(now: u64) -> Vec<crate::sports::TeamView> {
         |name: &str, short: &str, current: Option<Game>, next: Option<Game>, note: Option<&str>| {
             TeamView {
                 name: name.into(),
+                label: demo_teams()
+                    .into_iter()
+                    .find(|t| t.name == name)
+                    .map(|t| t.wall_name())
+                    .unwrap_or_default(),
                 short: short.into(),
                 logo: None,
                 current,
@@ -294,7 +300,122 @@ fn demo_github(now: u64, sc: Scenario) -> crate::github::GithubView {
     }
 }
 
+/// A plausible morning of headlines across the four topics.
+fn demo_news(now: u64) -> crate::news::NewsView {
+    use crate::config::Topic::*;
+    let items = [
+        (
+            "Linux 7.5 to bring an in-kernel QUIC implementation",
+            "Phoronix",
+            Linux,
+            25,
+            vec!["LWN"],
+        ),
+        (
+            "CISA adds two known exploited vulnerabilities to catalog",
+            "CISA",
+            Security,
+            40,
+            vec![],
+        ),
+        (
+            "Open-weights model tops coding benchmark at a tenth of the cost",
+            "The Verge AI",
+            Ai,
+            55,
+            vec!["Hacker News"],
+        ),
+        (
+            "COSMIC 1.12 desktop released with theme bundles",
+            "9to5Linux",
+            Linux,
+            80,
+            vec![],
+        ),
+        (
+            "Docker sandbox bug could leak AI API keys via malicious updates",
+            "BleepingComputer",
+            Security,
+            95,
+            vec![],
+        ),
+        (
+            "FAA root-cause analysis of nationwide ground stop",
+            "Ars Technica",
+            Tech,
+            130,
+            vec![],
+        ),
+        (
+            "Ty 1.0: a fast Python type checker and language server",
+            "Hacker News",
+            Tech,
+            170,
+            vec![],
+        ),
+        (
+            "Government systems in two states taken down after cyberattack",
+            "The Record",
+            Security,
+            200,
+            vec![],
+        ),
+        (
+            "Debian expands its AI inference portal",
+            "Phoronix",
+            Linux,
+            260,
+            vec![],
+        ),
+        (
+            "What the new encryption paper really means",
+            "Ars Technica AI",
+            Ai,
+            300,
+            vec![],
+        ),
+        (
+            "Asymmetric cryptography is feeling the squeeze",
+            "LWN",
+            Linux,
+            420,
+            vec![],
+        ),
+        (
+            "Ransomware negotiator charged with wire fraud",
+            "Krebs on Security",
+            Security,
+            600,
+            vec![],
+        ),
+    ];
+    crate::news::NewsView {
+        headlines: items
+            .into_iter()
+            .map(
+                |(title, source, topic, min_ago, also)| crate::news::Headline {
+                    title: title.into(),
+                    link: "https://example.com/".into(),
+                    source: source.into(),
+                    topic,
+                    published: now.saturating_sub(min_ago * 60),
+                    also: also.into_iter().map(String::from).collect(),
+                },
+            )
+            .collect(),
+        rotate_seconds: 12,
+        failing: Vec::new(),
+    }
+}
+
 pub fn config(mut base: Config, sc: Scenario) -> Config {
+    base.news.feeds = vec![crate::config::NewsFeed {
+        name: "Demo".into(),
+        url: "https://example.com/feed".into(),
+        topic: Default::default(),
+        include: vec![],
+        exclude: vec![],
+    }];
     base.github.repos = ["you/walldeck", "you/labdeck", "you/home-hub"]
         .iter()
         .map(|n| crate::config::GithubRepo {
@@ -405,6 +526,10 @@ pub fn tick(hub: &Hub, sc: Scenario, t: f64) {
     if hub.snapshot().github.repos.is_empty() {
         let view = demo_github(now, sc);
         hub.update(|s| s.github = view);
+    }
+    if hub.snapshot().news.headlines.is_empty() {
+        let view = demo_news(now);
+        hub.update(|s| s.news = view);
     }
     if sc != Scenario::Calm {
         if hub.groups(true, 1).is_empty() {
@@ -558,6 +683,8 @@ mod tests {
         );
         assert!(s.sources.contains_key("sports:Team Spirit"));
         assert_eq!(s.github.repos.len(), 3);
+        assert_eq!(s.news.headlines.len(), 12);
+        assert!(s.sources.contains_key("news"));
         assert!(s.sources.contains_key("github"));
         assert_eq!(s.hosts[0].cpu_history.len(), 2);
     }

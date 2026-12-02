@@ -135,23 +135,15 @@ test("layout zones", () => {
   assert.equal(WD.layout(["servers", "errors"]).areas, '"servers errors"');
   assert.equal(WD.layout(["servers"]).areas, '"servers"');
   const full = WD.layout(["servers", "errors", "sports", "github", "news"]);
-  assert.equal(full.areas, '"servers errors" "servers sports" "github news"');
-  assert.equal(full.columns, "63fr 37fr");
-  assert.equal(WD.layout(["servers", "errors"], 55).columns, "55fr 45fr");
-  assert.equal(full.rows, "1fr auto 0.55fr");
-  assert.equal(WD.layout(["servers", "sports"]).rows, "1fr");
-  assert.equal(full.serversShareRow, true);
-  assert.equal(WD.layout(["servers"]).serversShareRow, false);
-  // servers span the top row with GitHub and news below: still full width
-  assert.equal(WD.layout(["servers", "github", "news"]).serversShareRow, false);
-  // GitHub alone sits under the servers instead of squeezing the right column
-  const four = WD.layout(["servers", "errors", "sports", "github"]);
-  assert.equal(four.areas, '"servers errors" "servers sports" "github sports"');
-  assert.equal(four.rows, "1fr auto auto");
-  assert.equal(WD.layout(["servers", "errors", "github"]).areas, '"servers errors" "github errors"');
-  assert.equal(WD.layout(["servers", "github"]).areas, '"servers" "github"');
-  assert.equal(WD.layout(["github"]).rows, "1fr");
+  assert.equal(full.areas, '"servers errors sports" "servers github news"', "all five: three columns");
+  assert.equal(full.columns, "43fr 28.5fr 28.5fr");
+  assert.equal(full.rows, "fit-content(60%) 1fr");
+  assert.equal(full.threeColumns, true);
+  assert.equal(WD.layout(["servers", "errors", "sports"]).threeColumns, false);
+  assert.deepEqual(full.shown.sort(), ["errors", "github", "news", "servers", "sports"]);
+  assert.equal(WD.layout(["servers", "sports", "github", "news"]).areas, '"servers github sports" "servers github news"');
   assert.equal(WD.layout(["servers", "news"]).areas, '"servers" "news"');
+  assert.equal(WD.layout(["servers", "errors", "news"]).areas, '"servers errors" "news errors"', "news alone goes under servers too");
   assert.equal(WD.layout(["servers", "github", "news"]).areas, '"servers servers" "github news"');
   assert.equal(WD.layout(["news", "sports"]).areas, '"sports" "news"');
   assert.deepEqual(WD.layout([]).shown, []);
@@ -263,6 +255,7 @@ test("team lines: live, won, lost, next away, off, nothing", () => {
   assert.deepEqual([WD.teamLine(away, now).text, WD.teamLine(away, now).sub], ["@ CHC", "Mar 25"]);
   const off = { name: "Browns", next: g(now + 86400, "off", { detail: "Postponed" }) };
   assert.deepEqual([WD.teamLine(off, now).kind, WD.teamLine(off, now).sub], ["off", "Postponed"]);
+  assert.equal(WD.teamLine({ ...live, label: "Cavs" }, now).name, "Cavs", "label wins on the wall");
   const none = { name: "Spirit", note: "Needs a free PandaScore token (PANDASCORE_TOKEN)" };
   assert.equal(WD.teamLine(none, now).text, "Needs a free PandaScore token (PANDASCORE_TOKEN)");
 });
@@ -321,8 +314,7 @@ test("github PR lines", () => {
     mine: { count: 1, oldest: null },
   });
   assert.deepEqual(WD.githubModel(s, NOW).prs, [
-    { kind: "review", text: "2 reviews waiting on you · oldest waiting 3 days: Resume cursor (walldeck #12)" },
-    { kind: "mine", text: "You have 1 open pull request" },
+    { kind: "review", text: "2 reviews waiting on you · 1 of yours open · oldest waiting 3 days: Resume cursor (walldeck #12)" },
   ]);
   const none = ghState([], { review_requested: { count: 0, oldest: null }, mine: { count: 0, oldest: null } });
   assert.deepEqual(WD.githubModel(none, NOW).prs, [{ kind: "calm", text: "No reviews waiting on you" }]);
@@ -335,4 +327,30 @@ test("failing CI turns the top line amber", () => {
   const s = state([host("a", "ok")]);
   s.github = { repos: [{ repo: "you/x", state: "failing", workflows: [], error: null }] };
   assert.deepEqual(WD.summary(s, NOW, true), { level: "warn", text: "1 CI failing" });
+});
+
+// --- news -----------------------------------------------------------------
+function headline(i, extra = {}) {
+  return { title: `Story ${i}`, link: "u", source: "Phoronix", topic: "linux", published: NOW - i * 600, also: [], ...extra };
+}
+
+test("news pages turn with the clock and wrap around", () => {
+  const s = { sources: {}, news: { headlines: Array.from({ length: 10 }, (_, i) => headline(i)), rotate_seconds: 10, failing: [] } };
+  const at = (t) => WD.newsModel(s, t, 4);
+  const base = Math.floor(NOW / 30) * 30; // a time where page 0 starts
+  assert.deepEqual([at(base).page, at(base + 10).page, at(base + 20).page], [0, 1, 2]);
+  assert.equal(at(base).pages, 3);
+  assert.deepEqual(at(base + 20).items.map((h) => h.title), ["Story 8", "Story 9"], "last page is short");
+  assert.equal(at(base + 30).page, 0, "wraps");
+  const first = at(base).items[0];
+  assert.deepEqual([first.label, first.source, first.ago], ["Linux", "Phoronix", "0 s ago"]);
+});
+
+test("news: shared stories and failing feeds", () => {
+  const s = { sources: {}, news: { headlines: [headline(1, { also: ["LWN", "HN"] })], rotate_seconds: 12, failing: [["Krebs", "HTTP 503"]] } };
+  const m = WD.newsModel(s, NOW, 4);
+  assert.equal(m.items[0].source, "Phoronix +2");
+  assert.deepEqual(m.note, { warn: true, text: "Not updating: Krebs" });
+  const empty = WD.newsModel({ sources: {} }, NOW, 4);
+  assert.deepEqual([empty.items, empty.pages], [[], 1]);
 });

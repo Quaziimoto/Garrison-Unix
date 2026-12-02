@@ -70,24 +70,28 @@ final_hours = 12
 
 [[sports.team]]
 name = "Cleveland Browns"
+label = "Browns"           # shorter name for the wall
 provider = "espn"
 id = "cle"
 leagues = ["football/nfl"]
 
 [[sports.team]]
 name = "Cleveland Cavaliers"
+label = "Cavs"
 provider = "espn"
 id = "cle"
 leagues = ["basketball/nba"]
 
 [[sports.team]]
 name = "Cleveland Guardians"
+label = "Guardians"
 provider = "espn"
 id = "cle"
 leagues = ["baseball/mlb"]
 
 [[sports.team]]
 name = "Tottenham Hotspur"
+label = "Spurs"
 provider = "espn"
 id = "367"
 leagues = ["soccer/eng.1", "soccer/uefa.champions", "soccer/eng.fa", "soccer/eng.league_cup"]
@@ -96,6 +100,7 @@ leagues = ["soccer/eng.1", "soccer/uefa.champions", "soccer/eng.fa", "soccer/eng
 # PANDASCORE_TOKEN=... in /etc/walldeck/env (or your shell for local runs).
 [[sports.team]]
 name = "Team Spirit"
+label = "Spirit"
 provider = "pandascore"
 id = "team-spirit"
 
@@ -110,3 +115,68 @@ poll_seconds = 120
 # [[github.repo]]
 # name = "you/labdeck"
 # branch = "main"        # default: the repo's default branch
+
+# News: headlines from RSS/Atom feeds, newest first; a story carried by several feeds is
+# shown once and lifted up. The wall pages through them every rotate_seconds.
+# All of these were checked working on 1 Dec 2026; edit freely (or in /settings).
+[news]
+poll_minutes = 20
+max_age_hours = 48
+per_feed = 6           # newest headlines kept per feed, so busy feeds can't crowd others out
+rotate_seconds = 12
+
+[[news.feed]]
+name = "Ars Technica"
+url = "https://feeds.arstechnica.com/arstechnica/index"
+topic = "tech"
+
+[[news.feed]]
+name = "Hacker News"
+url = "https://hnrss.org/frontpage?points=300"   # only stories past 300 points
+topic = "tech"
+
+[[news.feed]]
+name = "The Verge AI"
+url = "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"
+topic = "ai"
+
+[[news.feed]]
+name = "Ars Technica AI"
+url = "https://arstechnica.com/ai/feed/"
+topic = "ai"
+
+[[news.feed]]
+name = "Phoronix"
+url = "https://www.phoronix.com/rss.php"
+topic = "linux"
+
+[[news.feed]]
+name = "LWN"
+url = "https://lwn.net/headlines/newrss"
+topic = "linux"
+
+[[news.feed]]
+name = "9to5Linux"
+url = "https://9to5linux.com/feed"
+topic = "linux"
+
+[[news.feed]]
+name = "BleepingComputer"
+url = "https://www.bleepingcomputer.com/feed/"
+topic = "security"
+
+[[news.feed]]
+name = "The Record"
+url = "https://therecord.media/feed"
+topic = "security"
+
+[[news.feed]]
+name = "Krebs on Security"
+url = "https://krebsonsecurity.com/feed/"
+topic = "security"
+
+[[news.feed]]
+name = "CISA"
+url = "https://www.cisa.gov/cybersecurity-advisories/all.xml"
+topic = "security"
+include = ["Known Exploited", "Emergency Directive"]   # skip the many routine ICS advisories

@@ -128,8 +128,9 @@ function serversPanel() {
 }
 
 function errorsPanel() {
-  // sharing the right column with sports leaves room for two rows
-  const withSports = state.display.panels.includes("sports") && (state.sports || []).length > 0;
+  // sharing a column with sports (two-column layout) leaves room for two compact rows
+  const lay = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width);
+  const withSports = !lay.threeColumns && lay.shown.includes("sports") && (state.sports || []).length > 0;
   const m = WD.errorsModel(state, now(), withSports ? 2 : WD.MAX_ERROR_ROWS);
   const p = el("section", `panel errors-panel${m.stale ? " stale" : ""}`);
   p.style.gridArea = "errors";
@@ -252,7 +253,8 @@ function githubPanel() {
     const row = el("div", `gh-row ${r.state}`);
     const ic = el("span", "gh-icon");
     ic.innerHTML = icon(CI_ICON[r.state] || "unknown");
-    row.append(ic, el("span", "gh-repo", r.repo), el("span", "gh-word", r.word), el("span", "gh-detail", r.detail), el("span", "gh-when", r.when));
+    row.append(ic, el("span", "gh-repo", r.repo), el("span", "gh-word", r.word), el("span", "gh-when", r.when));
+    if (r.detail) row.append(el("span", "gh-detail", r.detail));
     list.append(row);
   }
   if (!m.rows.length) list.append(el("div", "gh-note", "No repos yet. Add them in Settings."));
@@ -265,7 +267,31 @@ function githubPanel() {
   return p;
 }
 
-const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel, github: githubPanel };
+/** Headlines per page: two two-line headlines in the three-column layout, three elsewhere. */
+const newsPerPage = (lay) => (lay.threeColumns ? 2 : 3);
+
+function newsPanel() {
+  const lay = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width);
+  const m = WD.newsModel(state, now(), newsPerPage(lay));
+  const p = el("section", `panel news-panel${m.broken ? " stale" : ""}`);
+  p.style.gridArea = "news";
+  const head = el("div", "panel-head");
+  head.append(el("h2", null, "News"), el("span", "aside", m.pages > 1 ? `${m.page + 1} / ${m.pages}` : ""));
+  p.append(head);
+  const list = el("div", "news-list");
+  for (const h of m.items) {
+    const row = el("div", "news-row");
+    row.append(el("span", `news-tag ${h.topic}`, h.label), el("span", "news-title", h.title),
+      el("span", "news-meta", `${h.source} · ${h.ago}`));
+    list.append(row);
+  }
+  if (!m.items.length) list.append(el("div", "gh-note", m.broken ? "" : "No headlines yet."));
+  p.append(list);
+  if (m.note) p.append(el("div", `err-foot${m.note.warn ? " warn" : ""}`, m.note.text));
+  return p;
+}
+
+const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel, github: githubPanel, news: newsPanel };
 
 function renderGrid() {
   const grid = $("grid");

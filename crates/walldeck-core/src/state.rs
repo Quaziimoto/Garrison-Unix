@@ -249,6 +249,7 @@ pub struct State {
     /// One entry per configured team, in config order.
     pub sports: Vec<crate::sports::TeamView>,
     pub github: crate::github::GithubView,
+    pub news: crate::news::NewsView,
 }
 
 /// The error groups the wall shows: new ones that repeated in the last 24 h.
@@ -277,6 +278,7 @@ impl State {
             errors: ErrorsView::default(),
             sports: Vec::new(),
             github: Default::default(),
+            news: Default::default(),
         };
         s.apply_config(cfg);
         s
@@ -352,13 +354,28 @@ impl State {
                 },
             );
         }
+        if !cfg.news.feeds.is_empty() {
+            let every = crate::collect::news::poll_secs(&cfg.news);
+            let s = old_sources
+                .get("news")
+                .cloned()
+                .unwrap_or_else(|| SourceHealth::new(every));
+            self.sources.insert(
+                "news".into(),
+                SourceHealth {
+                    interval_secs: every,
+                    ..s
+                },
+            );
+        }
+        self.news.rotate_seconds = cfg.news.rotate_seconds;
         let old_sports = std::mem::take(&mut self.sports);
         self.sports = cfg
             .sports
             .teams
             .iter()
             .map(|t| {
-                old_sports
+                let mut v = old_sports
                     .iter()
                     .find(|v| v.name == t.name)
                     .cloned()
@@ -366,7 +383,10 @@ impl State {
                         name: t.name.clone(),
                         short: t.name.clone(),
                         ..Default::default()
-                    })
+                    });
+                // a label edited in settings shows at once, without waiting for a fetch
+                v.label = t.wall_name();
+                v
             })
             .collect();
         self.display = cfg.display.clone();

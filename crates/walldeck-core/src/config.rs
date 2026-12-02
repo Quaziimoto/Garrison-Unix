@@ -19,6 +19,59 @@ pub struct Config {
     pub checkins: Vec<Checkin>,
     pub sports: Sports,
     pub github: Github,
+    pub news: News,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct News {
+    pub poll_minutes: u64,
+    /// Headlines older than this leave the wall.
+    pub max_age_hours: u64,
+    /// Newest headlines kept from each feed, so a busy feed can't crowd out the rest.
+    pub per_feed: usize,
+    /// The wall pages through the headlines, this many seconds per page.
+    pub rotate_seconds: u64,
+    #[serde(rename = "feed")]
+    pub feeds: Vec<NewsFeed>,
+}
+
+impl Default for News {
+    fn default() -> Self {
+        News {
+            poll_minutes: 20,
+            max_age_hours: 48,
+            per_feed: 6,
+            rotate_seconds: 12,
+            feeds: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Topic {
+    #[default]
+    Tech,
+    Ai,
+    Linux,
+    Security,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewsFeed {
+    pub name: String,
+    /// RSS or Atom.
+    pub url: String,
+    #[serde(default)]
+    pub topic: Topic,
+    /// Keep only headlines containing one of these (any case). Empty keeps everything.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Drop headlines containing any of these.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -97,6 +150,20 @@ pub struct SportsTeam {
     /// ESPN league paths, e.g. ["football/nfl"] or ["soccer/eng.1", "soccer/uefa.champions"].
     #[serde(default)]
     pub leagues: Vec<String>,
+    /// A shorter name for the wall ("Cavs"); default: `name`.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl SportsTeam {
+    pub fn wall_name(&self) -> String {
+        self.label
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or(&self.name)
+            .to_string()
+    }
 }
 
 pub const JOURNALS: &[&str] = &["local", "remote"];
@@ -464,6 +531,33 @@ impl Config {
                 ));
             }
         }
+        let mut feed_names = std::collections::HashSet::new();
+        for f in &self.news.feeds {
+            if f.name.trim().is_empty() {
+                out.push("a news feed has no name".into());
+            } else if !feed_names.insert(f.name.as_str()) {
+                out.push(format!("news feed \"{}\" is listed twice", f.name));
+            }
+            if !(f.url.starts_with("http://") || f.url.starts_with("https://")) {
+                out.push(format!(
+                    "news feed \"{}\": url must start with http:// or https://",
+                    f.name
+                ));
+            }
+        }
+        let n = &self.news;
+        if n.poll_minutes < 5 {
+            out.push("news.poll_minutes must be at least 5 (be kind to the sites)".into());
+        }
+        if n.per_feed == 0 || n.per_feed > 50 {
+            out.push("news.per_feed must be between 1 and 50".into());
+        }
+        if !(5..=120).contains(&n.rotate_seconds) {
+            out.push("news.rotate_seconds must be between 5 and 120".into());
+        }
+        if n.max_age_hours == 0 {
+            out.push("news.max_age_hours must be at least 1".into());
+        }
         if self.github.poll_seconds < 60 {
             out.push("github.poll_seconds must be at least 60".into());
         }
@@ -707,6 +801,21 @@ mod tests {
             "a bad config never touches the file"
         );
         assert!(before.starts_with("# walldeck config, saved by the settings page"));
+    }
+
+    #[test]
+    fn news_feeds() {
+        let c = parse("[[news.feed]]\nname = \"CISA\"\nurl = \"https://www.cisa.gov/x.xml\"\ntopic = \"security\"\ninclude = [\"Known Exploited\"]\n").unwrap();
+        assert_eq!(c.news.feeds[0].topic, Topic::Security);
+        assert_eq!(c.news.per_feed, 6);
+        let e = parse("[news]\nrotate_seconds = 1\n[[news.feed]]\nname = \"x\"\nurl = \"ftp://x\"\n[[news.feed]]\nname = \"x\"\nurl = \"https://x\"\n").unwrap_err();
+        assert!(e.message.contains("rotate_seconds"), "{}", e.message);
+        assert!(e.message.contains("must start with http"));
+        assert!(e.message.contains("listed twice"));
+        assert!(
+            parse("[[news.feed]]\nname = \"x\"\nurl = \"https://x\"\ntopic = \"sports\"\n")
+                .is_err()
+        );
     }
 
     #[test]
