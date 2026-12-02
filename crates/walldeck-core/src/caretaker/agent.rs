@@ -16,6 +16,12 @@ use crate::config::Caretaker;
 /// Added before the last turn once the model has used all its tool calls.
 pub const FINAL_NOTE: &str = "You have used all your tool calls. Answer now with what you found, and say what you could not check.";
 
+/// Sent when the deadline passes during a tool call.
+pub const OUT_OF_TIME: &str = "the caretaker ran out of time before finishing";
+
+/// Sent before `Done` when the model never said anything.
+pub const NO_ANSWER: &str = "I couldn't put an answer together. Try asking more specifically.";
+
 /// How far one conversation may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -81,18 +87,32 @@ async fn chat(
     messages.push(Message::system(system));
     messages.extend(history);
     let mut steps: u32 = 0;
+    // whether any answer text reached the client, so it never ends with nothing
+    let mut said = false;
     loop {
         let last = steps >= limits.max_steps;
         if last {
             messages.push(Message::system(FINAL_NOTE));
         }
         let offered = if last { &[][..] } else { tool_schemas };
-        let turn = match model_turn(model, &messages, offered, limits.deadline, events).await? {
+        let turn = match model_turn(
+            model,
+            &messages,
+            offered,
+            limits.deadline,
+            events,
+            &mut said,
+        )
+        .await?
+        {
             Ok(turn) => turn,
             Err(e) => return send(events, ChatEvent::Error(e.to_string())).await,
         };
         // on the last turn, tool calls are ignored: its text (if any) is the answer
         if last || turn.tool_calls.is_empty() {
+            if !said {
+                send(events, ChatEvent::Text(NO_ANSWER.into())).await?;
+            }
             return send(events, ChatEvent::Done).await;
         }
 
@@ -113,6 +133,10 @@ async fn chat(
             let outcome: ToolOutcome = tokio::select! {
                 o = tools.call(&c.name, &c.arguments) => o,
                 _ = events.closed() => return Err(Gone),
+                // the call is dropped; the outpost's ssh child is killed with it
+                _ = tokio::time::sleep_until(limits.deadline) => {
+                    return send(events, ChatEvent::Error(OUT_OF_TIME.into())).await;
+                }
             };
             send(
                 events,
@@ -138,6 +162,7 @@ async fn model_turn(
     tools: &[Value],
     deadline: Instant,
     events: &mpsc::Sender<ChatEvent>,
+    said: &mut bool,
 ) -> Result<Result<Turn, ModelError>, Gone> {
     // `on_text` can't wait for room in `events`, so pieces pass through a local queue
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -151,11 +176,15 @@ async fn model_turn(
     let result = loop {
         tokio::select! {
             r = &mut turn => break r,
-            Some(piece) = rx.recv() => send(events, ChatEvent::Text(piece)).await?,
+            Some(piece) = rx.recv() => {
+                *said = true;
+                send(events, ChatEvent::Text(piece)).await?;
+            }
             _ = events.closed() => return Err(Gone),
         }
     };
     while let Ok(piece) = rx.try_recv() {
+        *said = true;
         send(events, ChatEvent::Text(piece)).await?;
     }
     Ok(result)
@@ -382,7 +411,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn many_calls_in_one_turn_stop_at_the_limit() {
+    async fn extra_calls_beyond_budget_are_dropped() {
         let mut turn = call("a", "overview");
         turn.tool_calls.extend(call("b", "logs").tool_calls);
         turn.tool_calls.extend(call("c", "disk_usage").tool_calls);
@@ -403,6 +432,9 @@ mod tests {
         let asked: usize = msgs.iter().map(|m| m.tool_calls.len()).sum();
         let answered = msgs.iter().filter(|m| m.role == Role::Tool).count();
         assert_eq!((asked, answered), (2, 2));
+        let assistant = msgs.iter().find(|m| m.role == Role::Assistant).unwrap();
+        let ids: Vec<_> = assistant.tool_calls.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"]);
     }
 
     #[tokio::test]
@@ -427,6 +459,70 @@ mod tests {
         let result_ids: Vec<_> = msgs.iter().filter_map(|m| m.tool_call_id.clone()).collect();
         assert_eq!(ids, vec!["call_1", "call_2"]);
         assert_eq!(result_ids, ids);
+    }
+
+    #[tokio::test]
+    async fn empty_final_answer_gets_fallback_text() {
+        // the last, tool-less turn asks for a tool again and says nothing
+        let mut model = FakeModel::scripted(Vec::new());
+        model.fallback = Box::new(|_| Ok(call("c", "overview")));
+        let events = run(&model, 1).await;
+        assert_eq!(
+            events,
+            vec![rhel_tool("overview"), text(NO_ANSWER), ChatEvent::Done]
+        );
+        assert_eq!(
+            NO_ANSWER,
+            "I couldn't put an answer together. Try asking more specifically."
+        );
+        // an empty answer with no tools at all gets it too
+        let model = FakeModel::scripted(vec![Ok(answer(""))]);
+        assert_eq!(run(&model, 8).await, vec![text(NO_ANSWER), ChatEvent::Done]);
+    }
+
+    struct SlowTools;
+
+    impl Toolbox for SlowTools {
+        async fn call(&self, _name: &str, _arguments: &str) -> ToolOutcome {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            ToolOutcome {
+                host: None,
+                text: "too late".into(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn deadline_during_tool_call_ends_with_error() {
+        let model = FakeModel::scripted(vec![Ok(call("c1", "overview"))]);
+        let (tx, mut rx) = mpsc::channel(64);
+        let schemas = schema();
+        let chat = run_chat(
+            &model,
+            &SlowTools,
+            &schemas,
+            "SYS".into(),
+            vec![Message::user("hi")],
+            Limits {
+                max_steps: 8,
+                deadline: Instant::now() + Duration::from_millis(200),
+            },
+            &tx,
+        );
+        tokio::time::timeout(Duration::from_secs(1), chat)
+            .await
+            .expect("run_chat returns soon after the deadline");
+        drop(tx);
+        let mut last = None;
+        while let Some(e) = rx.recv().await {
+            last = Some(e);
+        }
+        assert_eq!(
+            last,
+            Some(ChatEvent::Error(
+                "the caretaker ran out of time before finishing".into()
+            ))
+        );
     }
 
     #[tokio::test]
