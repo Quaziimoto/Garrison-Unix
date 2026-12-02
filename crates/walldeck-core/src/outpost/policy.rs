@@ -79,8 +79,67 @@ fn valid_floor(s: &str) -> bool {
     }
 }
 
+/// True when this process runs as root (the outpost under sudo).
+pub fn running_as_root() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
+const NOT_ROOT_ONLY: &str = "must be owned by root and not writable by group or others";
+
+/// A file or directory root may trust: owned by uid 0, no group or other write bit.
+pub fn root_only(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o022 == 0
+}
+
+/// Whether `meta` passes [`root_only`]; the error names `path`.
+fn check_root_only(path: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    if root_only(meta.uid(), meta.mode()) {
+        Ok(())
+    } else {
+        Err(format!("{}: {NOT_ROOT_ONLY}", path.display()))
+    }
+}
+
+/// Read the policy. Run as root, the file and its directory must be root's alone
+/// (see [`root_only`]), or nobody but root could have written what it allows.
 pub fn load(path: &Path) -> Loaded {
+    load_as(path, running_as_root())
+}
+
+fn load_as(path: &Path, as_root: bool) -> Loaded {
     let broken = |why: String| Loaded::Broken(format!("{}: {why}", path.display()));
+    if as_root {
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        match std::fs::metadata(parent) {
+            Ok(m) => {
+                if let Err(e) = check_root_only(parent, &m) {
+                    return Loaded::Broken(e);
+                }
+            }
+            // no directory, so no file either: defaults
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Loaded::Ok(Policy::default());
+            }
+            Err(e) => return Loaded::Broken(format!("{}: {e}", parent.display())),
+        }
+        // not following a symlink: a link's own mode is 0777, so one is refused
+        match std::fs::symlink_metadata(path) {
+            Ok(m) => {
+                if let Err(e) = check_root_only(path, &m) {
+                    return Loaded::Broken(e);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Loaded::Ok(Policy::default());
+            }
+            Err(e) => return broken(e.to_string()),
+        }
+    }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Ok(Policy::default()),
@@ -204,15 +263,15 @@ deny = ["postgresql*"]"#,
         let dir = std::env::temp_dir().join(format!("outpost-policy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(
-            matches!(load(&dir.join("none.toml")), Loaded::Ok(p) if p.fixes && p.journal_floor == "500M")
+            matches!(load_as(&dir.join("none.toml"), false), Loaded::Ok(p) if p.fixes && p.journal_floor == "500M")
         );
         let bad = dir.join("bad.toml");
         std::fs::write(&bad, "fixes = maybe").unwrap();
-        assert!(matches!(load(&bad), Loaded::Broken(m) if m.contains("bad.toml")));
+        assert!(matches!(load_as(&bad, false), Loaded::Broken(m) if m.contains("bad.toml")));
         std::fs::write(&bad, r#"journal_floor = "lots""#).unwrap();
-        assert!(matches!(load(&bad), Loaded::Broken(_)));
+        assert!(matches!(load_as(&bad, false), Loaded::Broken(_)));
         std::fs::write(&bad, r#"deny = ["-x"]"#).unwrap();
-        assert!(matches!(load(&bad), Loaded::Broken(_)));
+        assert!(matches!(load_as(&bad, false), Loaded::Broken(_)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -222,7 +281,7 @@ deny = ["postgresql*"]"#,
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("p.toml");
         std::fs::write(&f, r#"restart_allow = ["nginx"]"#).unwrap();
-        let Loaded::Ok(p) = load(&f) else {
+        let Loaded::Ok(p) = load_as(&f, false) else {
             panic!("broken")
         };
         assert!(p.may_restart("nginx.service", false).is_ok());
@@ -231,5 +290,43 @@ deny = ["postgresql*"]"#,
         assert!(!matches("a*c", "abc"));
         assert!(!matches("abc", "abcd"));
         assert!(p.denied("sshd.service") && !p.denied("nginx.service"));
+    }
+
+    #[test]
+    fn root_only_owner_and_mode() {
+        assert!(root_only(0, 0o100644));
+        assert!(root_only(0, 0o100600));
+        assert!(root_only(0, 0o040755));
+        assert!(!root_only(0, 0o100664), "group-writable file");
+        assert!(!root_only(0, 0o100646), "other-writable file");
+        assert!(!root_only(1000, 0o100644), "not root's");
+        assert!(!root_only(0, 0o040775), "group-writable dir");
+        assert!(!root_only(0, 0o041777), "world-writable dir, sticky or not");
+    }
+
+    #[test]
+    fn as_root_refuses_files_root_does_not_own_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return; // the files below would be root's and pass
+        }
+        let dir = std::env::temp_dir().join(format!("outpost-policy-r-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let f = dir.join("outpost.toml");
+        // the directory is not root's: refused, file or no file, naming the directory
+        let r = load_as(&f, true);
+        assert!(
+            matches!(&r, Loaded::Broken(m) if m.contains(NOT_ROOT_ONLY) && m.starts_with(&*dir.to_string_lossy())),
+            "{r:?}"
+        );
+        std::fs::write(&f, "fixes = false").unwrap();
+        assert!(matches!(load_as(&f, true), Loaded::Broken(_)));
+        // the same file is fine when not checking (tests, a non-root caller)
+        assert!(matches!(load_as(&f, false), Loaded::Ok(p) if !p.fixes));
+        // no directory at all: defaults
+        let gone = dir.join("nowhere").join("outpost.toml");
+        assert!(matches!(load_as(&gone, true), Loaded::Ok(p) if p.fixes));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -93,7 +93,8 @@ enum Cmd {
     },
 }
 
-const OUTPOST_POLICY: &str = "/etc/walldeck/outpost.toml";
+// Its own root-only directory: /etc/walldeck is writable by the walldeck service user.
+const OUTPOST_POLICY: &str = "/etc/walldeck-outpost/outpost.toml";
 const OUTPOST_LEDGER: &str = "/var/lib/walldeck-outpost/ledger.json";
 
 /// `walldeck outpost`: one request on stdin, exactly one JSON line on stdout, exit 0.
@@ -101,8 +102,11 @@ const OUTPOST_LEDGER: &str = "/var/lib/walldeck-outpost/ledger.json";
 async fn outpost() {
     use std::io::{Read, Write};
     use walldeck_core::outpost::{exec::SystemExec, fix, policy};
+    // the env overrides are for tests; as root (under sudo) only the built-in paths count
+    let as_root = policy::running_as_root();
     let path = |var: &str, default: &str| {
         std::env::var_os(var)
+            .filter(|_| !as_root)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(default))
     };

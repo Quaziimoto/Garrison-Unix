@@ -16,7 +16,7 @@
 #   --root DIR            install into DIR instead of / for staging and tests: no users, no services
 #   --outpost "KEY"       on another machine: let the Pi's caretaker key (ssh-ed25519) run
 #                         `walldeck outpost` here and nothing else (see "Caretaker outposts" in README.md)
-#   --outpost-remove      undo --outpost (keeps /etc/walldeck/outpost.toml unless --purge)
+#   --outpost-remove      undo --outpost (keeps /etc/walldeck-outpost/outpost.toml unless --purge)
 set -eu
 
 REPO="Quaziimoto/walldeck"
@@ -279,7 +279,10 @@ summary() {
 OUTPOST_USER=walldeck-outpost
 OUTPOST_HOME=/var/lib/walldeck-outpost
 OUTPOST_SUDOERS=/etc/sudoers.d/walldeck-outpost
-OUTPOST_POLICY=/etc/walldeck/outpost.toml
+# its own root-only directory: /etc/walldeck is writable by the walldeck service user,
+# and the outpost (as root) refuses a policy anyone but root could have written
+OUTPOST_ETC=/etc/walldeck-outpost
+OUTPOST_POLICY=$OUTPOST_ETC/outpost.toml
 
 # One ssh-ed25519 public key on one line, no quotes (it must not break out of the options).
 check_outpost_key() {
@@ -302,7 +305,7 @@ check_outpost_user() {
 }
 
 setup_outpost() {
-  for c in sudo visudo useradd getent; do
+  for c in sudo visudo useradd usermod getent; do
     command -v "$c" >/dev/null 2>&1 || die "--outpost needs $c"
   done
   check_outpost_user
@@ -319,6 +322,8 @@ setup_outpost() {
     say "Creating the $OUTPOST_USER system user"
     useradd --system --create-home --home-dir "$OUTPOST_HOME" --shell /bin/sh "$OUTPOST_USER"
   fi
+  # '*': no valid password, but not "locked" ('!'), which sshd without PAM refuses even for keys
+  usermod -p '*' "$OUTPOST_USER"
   group=$(id -gn "$OUTPOST_USER")
   if [ -L "$OUTPOST_HOME" ] || [ -L "$OUTPOST_HOME/.ssh" ]; then
     die "$OUTPOST_HOME or its .ssh is a symlink; not writing through it"
@@ -348,10 +353,17 @@ setup_outpost() {
   fi
   mv -f "$rules" "$OUTPOST_SUDOERS"
 
+  if [ -L "$OUTPOST_ETC" ] || [ -L "$OUTPOST_POLICY" ]; then
+    die "$OUTPOST_ETC or its outpost.toml is a symlink; the outpost would refuse it"
+  fi
+  mkdir -p "$OUTPOST_ETC"
+  chown root:root "$OUTPOST_ETC"
+  chmod 755 "$OUTPOST_ETC"
   if [ -f "$OUTPOST_POLICY" ]; then
+    chown root:root "$OUTPOST_POLICY"
+    chmod go-w "$OUTPOST_POLICY"
     say "Keeping this machine's outpost policy in $OUTPOST_POLICY"
   else
-    mkdir -p "$(dirname $OUTPOST_POLICY)"
     umask 022
     cat > "$OUTPOST_POLICY" <<'EOF'
 # What the walldeck caretaker may fix on this machine (`walldeck outpost`).
@@ -378,6 +390,7 @@ setup_outpost() {
 # vacuum_journal never shrinks the journal below this.
 #journal_floor = "500M"
 EOF
+    chown root:root "$OUTPOST_POLICY"
     chmod 644 "$OUTPOST_POLICY"
     say "Wrote $OUTPOST_POLICY (every setting commented out, defaults shown)"
   fi
@@ -401,6 +414,7 @@ remove_outpost() {
   rm -rf "$OUTPOST_HOME"
   if [ "$PURGE" -eq 1 ]; then
     rm -f "$OUTPOST_POLICY"
+    rmdir "$OUTPOST_ETC" 2>/dev/null || true
     say "Removed $OUTPOST_POLICY too"
   elif [ -f "$OUTPOST_POLICY" ]; then
     say "Kept $OUTPOST_POLICY (run again with --outpost-remove --purge to remove it)"

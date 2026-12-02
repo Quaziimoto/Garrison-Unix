@@ -21,7 +21,7 @@
 - Rate limits (outpost side): same unit restarted at most 2 times per 3600 s; `vacuum_journal` and `clean_package_cache` each at most once per 21600 s; same unit started by `start_job` at most 2 times per 3600 s.
 - `logs` returns at most 100 lines; `disk_usage` at most 15 entries; `top_processes` 10 per list.
 - Journal vacuum floor default `500M`.
-- Paths: binary `/usr/local/bin/walldeck`; policy `/etc/walldeck/outpost.toml`; ledger `/var/lib/walldeck-outpost/ledger.json`; outpost user `walldeck-outpost`; Pi key default `/var/lib/walldeck/caretaker_key`.
+- Paths: binary `/usr/local/bin/walldeck`; policy `/etc/walldeck-outpost/outpost.toml`; ledger `/var/lib/walldeck-outpost/ledger.json`; outpost user `walldeck-outpost`; Pi key default `/var/lib/walldeck/caretaker_key`.
 
 ## Review Focus
 
@@ -382,7 +382,7 @@ fn limits_match_spec() {
   - `pub fn outpost_cmd(host: &Host, cfg: &Config) -> tokio::process::Command`: `ssh <poll_opts> -o IdentitiesOnly=yes -i <outpost_key> [-p port] -- walldeck-outpost@<address> outpost`, stdin piped, `kill_on_drop`. The remote command text is ignored by the forced command; it is fixed anyway.
   - `pub async fn call(host: &Host, cfg: &Config, req: &Request) -> Result<Response, RunError>`: writes `serde_json::to_vec(req)` to stdin, closes it, waits up to `CALL_TIMEOUT`; exit 255 → `classify_ssh_failure`; stdout that isn't a `Response` → `RunError::Failed { code, stderr: "outpost answered something that isn't JSON: <first 200 chars>" }`. A host with `outpost = false` → `RunError::Unreachable("no outpost configured on <name>")` without running ssh.
   - `Request` derives `Serialize` as well (same tagging) so the client can send it.
-  - CLI: `Cmd::Outpost` (`#[command(hide = true)]`): reads at most `MAX_REQUEST_BYTES + 1` bytes from stdin, calls `handle` with `policy::load("/etc/walldeck/outpost.toml")`, ledger `/var/lib/walldeck-outpost/ledger.json`, `SystemExec`, `now_unix()`; prints the `Response` as one JSON line; exit code 0 always (the answer is in the JSON). Logs one line per request to the journal by running `logger -t walldeck-outpost -p auth.notice "<tool> <ok|refused:kind|error>"` (failures to log are ignored). Paths overridable by env `WALLDECK_OUTPOST_POLICY` / `WALLDECK_OUTPOST_LEDGER` for testing.
+  - CLI: `Cmd::Outpost` (`#[command(hide = true)]`): reads at most `MAX_REQUEST_BYTES + 1` bytes from stdin, calls `handle` with `policy::load("/etc/walldeck-outpost/outpost.toml")`, ledger `/var/lib/walldeck-outpost/ledger.json`, `SystemExec`, `now_unix()`; prints the `Response` as one JSON line; exit code 0 always (the answer is in the JSON). Logs one line per request to the journal by running `logger -t walldeck-outpost -p auth.notice "<tool> <ok|refused:kind|error>"` (failures to log are ignored). Paths overridable by env `WALLDECK_OUTPOST_POLICY` / `WALLDECK_OUTPOST_LEDGER` for testing.
   - CLI: `Cmd::OutpostCall { host: String, tool: String, args: Option<String> }`: loads the config, finds the host by name (error lists known hosts with `outpost = true`), builds `{"tool": tool, "args": args_json}` and runs it through `parse_request` locally first (so typos are caught before ssh), calls `call`, prints the response pretty.
 
 - [ ] **Step 1: Write the failing tests**
@@ -416,10 +416,10 @@ fn limits_match_spec() {
   5. Writes `/etc/sudoers.d/walldeck-outpost` (mode 440) with exactly
      `walldeck-outpost ALL=(root) NOPASSWD: /usr/local/bin/walldeck outpost`
      after checking it with `visudo -cf`; on failure removes it and exits non-zero.
-  6. Creates `/etc/walldeck/outpost.toml` only if absent, from a heredoc with every field commented and its default shown, plus a line saying the built-in deny list can't be lifted.
+  6. Creates `/etc/walldeck-outpost/outpost.toml` only if absent, from a heredoc with every field commented and its default shown, plus a line saying the built-in deny list can't be lifted.
   7. Prints: `Outpost ready. From the Pi: walldeck outpost-call <this host's name in walldeck.toml> overview` and reminds to set `outpost = true` on the host.
 
-  `--outpost-remove`: deletes the sudoers file, the user and its home, and leaves `/etc/walldeck/outpost.toml` unless `--purge`.
+  `--outpost-remove`: deletes the sudoers file, the user and its home, and leaves `/etc/walldeck-outpost/outpost.toml` unless `--purge`.
 
   README: a section "Letting the caretaker reach a machine (outposts)" with the Pi-side key step for now (until part 4 automates it):
   `sudo -u walldeck ssh-keygen -t ed25519 -N '' -C walldeck-caretaker -f /var/lib/walldeck/caretaker_key`, then `cat /var/lib/walldeck/caretaker_key.pub`, the `--outpost` line per machine, `outpost = true` in the config, and `walldeck outpost-call <host> overview` to test. Say plainly what the key can and cannot do.

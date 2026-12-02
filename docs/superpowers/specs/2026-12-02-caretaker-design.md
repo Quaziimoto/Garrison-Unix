@@ -111,7 +111,7 @@ if the evaluation set below shows the plain model failing in ways a prompt can't
   (`{"tool": "...", "args": {...}}`), are validated strictly (known tool, typed args,
   unit names match `^[A-Za-z0-9@._:-]+$`), and answer one JSON object. Anything else is
   refused and logged locally.
-- Local policy `/etc/walldeck/outpost.toml` on each machine, so the machine has the final
+- Local policy `/etc/walldeck-outpost/outpost.toml` on each machine, so the machine has the final
   say: which fixes are enabled, units never to touch, cleanup floors. Built-in deny list
   regardless of policy: `sshd`, networking units, `dbus`, `systemd-*` core units,
   `walldeck*`, getty/display managers.
