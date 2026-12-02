@@ -208,6 +208,55 @@ Hosts with `metrics = "ssh"` (the default) are measured with one `ssh` call that
 log in by key with no prompt: test with `ssh -o BatchMode=yes user@host true`.
 `metrics = "local"` measures the machine walldeck runs on.
 
+## Caretaker outposts
+
+The caretaker on the Pi can ask your other machines what's wrong with them and, if a
+machine allows it, fix a few simple things. Each machine it may reach runs a small
+"outpost": the Pi logs in with its own SSH key and gets `walldeck outpost`, nothing else.
+
+**What the key can and cannot do.** The caretaker key can only run `walldeck outpost`
+on the machine. That program answers a fixed set of questions (overview, a unit's
+status, recent logs, top processes, disk usage, what a cleanup would free) and performs
+at most four kinds of fix, each rate-limited and only as the machine's own policy in
+`/etc/walldeck/outpost.toml` allows: restart a unit, vacuum the journal, clean the
+package cache, start a job. It cannot open a shell, run any other command, forward
+ports, or change files other than through those fixes. Some units (sshd, networking,
+dbus, systemd, walldeck, logins and display managers) are never touched, whatever the
+policy says. Every request is logged to the machine's journal (`journalctl -t walldeck-outpost`).
+It is a separate key from the one used for SSH stats.
+
+1. On the Pi, make the caretaker key once (later the installer will do this):
+
+   ```sh
+   sudo -u walldeck ssh-keygen -t ed25519 -N '' -C walldeck-caretaker -f /var/lib/walldeck/caretaker_key
+   cat /var/lib/walldeck/caretaker_key.pub
+   ```
+
+2. On each machine, with the line that printed (in quotes):
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/install.sh | sudo sh -s -- --outpost "ssh-ed25519 AAAA... walldeck-caretaker"
+   ```
+
+   That installs `/usr/local/bin/walldeck` (checksum-verified, no service), creates the
+   system user `walldeck-outpost` whose `authorized_keys` forces
+   `sudo -n /usr/local/bin/walldeck outpost` for that key (with `restrict`), adds
+   `/etc/sudoers.d/walldeck-outpost` allowing exactly that one command as root, and
+   writes `/etc/walldeck/outpost.toml` with every setting commented out (`fixes = false`
+   there means look, never touch). `--outpost-remove` undoes it; add `--purge` to also
+   remove `outpost.toml`.
+
+3. On the Pi, set `outpost = true` on that machine's `[[host]]` in
+   `/etc/walldeck/walldeck.toml`, then try it:
+
+   ```sh
+   sudo -u walldeck walldeck -c /etc/walldeck/walldeck.toml outpost-call <host> overview
+   sudo -u walldeck walldeck -c /etc/walldeck/walldeck.toml outpost-call <host> unit_status '{"unit": "nginx"}'
+   ```
+
+   (`sudo -u walldeck` because only that user can read the key.) The answer is one JSON
+   object: `"ok": true` with the data, or `"ok": false` with why it was refused.
+
 ## What the installer sets up
 
 For reference, or to do it by hand:
@@ -222,6 +271,7 @@ For reference, or to do it by hand:
 | `/usr/local/share/walldeck/` | example config and the `deploy/` scripts |
 | kiosk (`--kiosk`) | a `kiosk` user, `cage` + Chromium, `/usr/local/bin/walldeck-kiosk`, `/etc/pam.d/cage`, `walldeck-kiosk.service` |
 | journals (`--receive-journals`) | `systemd-journal-remote` over HTTP on port 19532 (`deploy/pi-journal-remote.sh`) |
+| outposts (`--outpost KEY`, on other machines) | `/usr/local/bin/walldeck`, the `walldeck-outpost` user and its `authorized_keys`, `/etc/sudoers.d/walldeck-outpost`, `/etc/walldeck/outpost.toml` (see "Caretaker outposts") |
 
 For SSH stats from other servers, give the `walldeck` user a key
 (`sudo -u walldeck ssh-keygen`, then copy `/var/lib/walldeck/.ssh/id_ed25519.pub` to

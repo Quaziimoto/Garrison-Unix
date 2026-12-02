@@ -14,10 +14,14 @@
 #   --version vX.Y.Z      install that release (default: the latest)
 #   --uninstall           remove walldeck (keeps /etc/walldeck and the history; add --purge to remove them)
 #   --root DIR            install into DIR instead of / for staging and tests: no users, no services
+#   --outpost "KEY"       on another machine: let the Pi's caretaker key (ssh-ed25519) run
+#                         `walldeck outpost` here and nothing else (see "Caretaker outposts" in README.md)
+#   --outpost-remove      undo --outpost (keeps /etc/walldeck/outpost.toml unless --purge)
 set -eu
 
 REPO="Quaziimoto/walldeck"
 KIOSK=0; JOURNALS=0; LOCAL=0; SOURCE=0; VERSION=latest; UNINSTALL=0; PURGE=0; ROOT=""
+OUTPOST_KEY=""; OUTPOST_REMOVE=0
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -36,11 +40,21 @@ parse_args() {
       --uninstall) UNINSTALL=1 ;;
       --purge) PURGE=1 ;;
       --root) shift; ROOT="${1:?--root needs a directory}"; ROOT="${ROOT%/}" ;;
-      -h|--help) sed -n '2,20p' "$0" 2>/dev/null || true; exit 0 ;;
+      --outpost) shift; OUTPOST_KEY="${1:?--outpost needs the caretaker public key from the Pi}" ;;
+      --outpost-remove) OUTPOST_REMOVE=1 ;;
+      -h|--help) sed -n '2,19p' "$0" 2>/dev/null || true; exit 0 ;;
       *) die "unknown option $1 (see --help)" ;;
     esac
     shift
   done
+  if [ -n "$OUTPOST_KEY" ] || [ "$OUTPOST_REMOVE" -eq 1 ]; then
+    # before the root check, so a bad key is refused before anything else happens
+    [ -n "$OUTPOST_KEY" ] && check_outpost_key "$OUTPOST_KEY"
+    if [ -n "$OUTPOST_KEY" ] && [ "$OUTPOST_REMOVE" -eq 1 ]; then die "use either --outpost or --outpost-remove"; fi
+    if [ "$KIOSK$JOURNALS$LOCAL$UNINSTALL" != 0000 ] || [ -n "$ROOT" ]; then
+      die "--outpost and --outpost-remove run on their own (only --from-source, --version or --purge go with them)"
+    fi
+  fi
   if [ -z "$ROOT" ] && [ "$(id -u)" -ne 0 ]; then
     die "run as root: sudo sh install.sh (or --root DIR to stage without root)"
   fi
@@ -63,8 +77,13 @@ arch() {
 }
 
 # Fills $SRC with: walldeck (binary), deploy/, walldeck.example.toml
-WORK=""
-cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; }
+WORK=""; TMP_FILES=""
+cleanup() {
+  [ -n "$WORK" ] && rm -rf "$WORK"
+  # half-written outpost files (a dot in the name: sudo never reads them, but don't leave them)
+  for f in $TMP_FILES; do rm -f "$f"; done
+  return 0
+}
 trap cleanup EXIT
 
 checkout_dir() {
@@ -253,8 +272,147 @@ summary() {
   fi
 }
 
+# --- Outposts: let the Pi's caretaker reach this machine -------------------------------
+# The caretaker key may run `walldeck outpost` as root and nothing else: the forced command
+# in authorized_keys picks the program, `restrict` takes away shells, ptys and forwarding,
+# and the sudoers line allows exactly that one command line (sudo's env_reset stays on).
+OUTPOST_USER=walldeck-outpost
+OUTPOST_HOME=/var/lib/walldeck-outpost
+OUTPOST_SUDOERS=/etc/sudoers.d/walldeck-outpost
+OUTPOST_POLICY=/etc/walldeck/outpost.toml
+
+# One ssh-ed25519 public key on one line, no quotes (it must not break out of the options).
+check_outpost_key() {
+  nl='
+'
+  case "$1" in *"$nl"*) die "--outpost: the key must be on one line" ;; esac
+  if printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    die "--outpost: the key has control characters in it"
+  fi
+  printf '%s\n' "$1" | LC_ALL=C grep -Eqx 'ssh-ed25519 [A-Za-z0-9+/=]+( [^"]*)?' \
+    || die "--outpost needs one ssh-ed25519 public key, like \"ssh-ed25519 AAAA... walldeck-caretaker\" (no quotes inside)"
+}
+
+# The outpost user, as passwd has it: home and shell must be ours, or we leave it alone.
+check_outpost_user() {
+  entry=$(getent passwd "$OUTPOST_USER" 2>/dev/null) || return 0
+  home_shell=$(printf '%s\n' "$entry" | cut -d: -f6,7)
+  [ "$home_shell" = "$OUTPOST_HOME:/bin/sh" ] \
+    || die "user $OUTPOST_USER already exists with home:shell $home_shell, not $OUTPOST_HOME:/bin/sh; not changing it (remove it or fix it by hand, then run again)"
+}
+
+setup_outpost() {
+  for c in sudo visudo useradd getent; do
+    command -v "$c" >/dev/null 2>&1 || die "--outpost needs $c"
+  done
+  check_outpost_user
+  if [ -f /etc/sudoers ] && ! grep -Eq '^[#@]includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers; then
+    warn "/etc/sudoers doesn't include /etc/sudoers.d; add '@includedir /etc/sudoers.d' (visudo) or the outpost can't run"
+  fi
+
+  get_files
+  say "Installing $BIN"
+  mkdir -p "$(dirname $BIN)"
+  install -m 755 -o root -g root "$SRC/walldeck" "$BIN"
+
+  if ! id "$OUTPOST_USER" >/dev/null 2>&1; then
+    say "Creating the $OUTPOST_USER system user"
+    useradd --system --create-home --home-dir "$OUTPOST_HOME" --shell /bin/sh "$OUTPOST_USER"
+  fi
+  group=$(id -gn "$OUTPOST_USER")
+  if [ -L "$OUTPOST_HOME" ] || [ -L "$OUTPOST_HOME/.ssh" ]; then
+    die "$OUTPOST_HOME or its .ssh is a symlink; not writing through it"
+  fi
+  mkdir -p "$OUTPOST_HOME/.ssh"
+  chown "$OUTPOST_USER:$group" "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
+  chmod 700 "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
+
+  say "Letting the caretaker key run walldeck outpost (and nothing else)"
+  keys=$(mktemp "$OUTPOST_HOME/.ssh/.authorized_keys.XXXXXX") || die "can't write in $OUTPOST_HOME/.ssh"
+  TMP_FILES="$TMP_FILES $keys"
+  printf '%s\n' "restrict,command=\"sudo -n /usr/local/bin/walldeck outpost\" $OUTPOST_KEY" > "$keys"
+  chmod 600 "$keys"
+  chown "$OUTPOST_USER:$group" "$keys"
+  mv -f "$keys" "$OUTPOST_HOME/.ssh/authorized_keys"
+
+  # sudo reads every file in /etc/sudoers.d without a dot in its name: write a dotted
+  # temp file, check it, and only then move it into place
+  rules=$(mktemp /etc/sudoers.d/.walldeck-outpost.XXXXXX) || die "can't write in /etc/sudoers.d"
+  TMP_FILES="$TMP_FILES $rules"
+  printf '%s\n' 'walldeck-outpost ALL=(root) NOPASSWD: /usr/local/bin/walldeck outpost' > "$rules"
+  chown root:root "$rules"
+  chmod 440 "$rules"
+  if ! visudo -cf "$rules" >/dev/null; then
+    rm -f "$rules"
+    die "visudo rejected the sudoers line; nothing was added to /etc/sudoers.d"
+  fi
+  mv -f "$rules" "$OUTPOST_SUDOERS"
+
+  if [ -f "$OUTPOST_POLICY" ]; then
+    say "Keeping this machine's outpost policy in $OUTPOST_POLICY"
+  else
+    mkdir -p "$(dirname $OUTPOST_POLICY)"
+    umask 022
+    cat > "$OUTPOST_POLICY" <<'EOF'
+# What the walldeck caretaker may fix on this machine (`walldeck outpost`).
+# Every field is optional; the value shown is the default. Lists hold unit names
+# ("nginx" means nginx.service); a trailing * matches by prefix.
+#
+# The built-in deny list always applies and nothing here can lift it: sshd, ssh,
+# NetworkManager, systemd-*, dbus*, walldeck*, getty@*, serial-getty@*,
+# display-manager, gdm, sddm and lightdm are never restarted or started.
+
+# Allow fixes at all (restart_unit, vacuum_journal, clean_package_cache, start_job).
+# false: the caretaker can only look.
+#fixes = true
+
+# Units never to restart or start, on top of the built-in list.
+#deny = []
+
+# Units that may be restarted while still running (a failed unit may always be restarted).
+#restart_allow = []
+
+# Units start_job may start (e.g. a backup job that missed its check-in).
+#start_allow = []
+
+# vacuum_journal never shrinks the journal below this.
+#journal_floor = "500M"
+EOF
+    chmod 644 "$OUTPOST_POLICY"
+    say "Wrote $OUTPOST_POLICY (every setting commented out, defaults shown)"
+  fi
+
+  echo
+  say "Outpost ready. From the Pi: walldeck outpost-call <this host's name in walldeck.toml> overview"
+  echo "   First set outpost = true on this machine's [[host]] in the Pi's /etc/walldeck/walldeck.toml."
+  echo "   Undo: sudo sh install.sh --outpost-remove"
+}
+
+remove_outpost() {
+  say "Removing the walldeck outpost"
+  rm -f "$OUTPOST_SUDOERS"
+  if id "$OUTPOST_USER" >/dev/null 2>&1; then
+    check_outpost_user
+    userdel -r "$OUTPOST_USER" || true   # non-zero also when only the mail spool was missing
+    if id "$OUTPOST_USER" >/dev/null 2>&1; then
+      die "couldn't remove user $OUTPOST_USER (still logged in?); the sudoers file is already gone"
+    fi
+  fi
+  rm -rf "$OUTPOST_HOME"
+  if [ "$PURGE" -eq 1 ]; then
+    rm -f "$OUTPOST_POLICY"
+    say "Removed $OUTPOST_POLICY too"
+  elif [ -f "$OUTPOST_POLICY" ]; then
+    say "Kept $OUTPOST_POLICY (run again with --outpost-remove --purge to remove it)"
+  fi
+  echo "   $BIN stays (remove it with --uninstall if walldeck itself isn't used here)."
+  echo "   On the Pi: set outpost = false (or remove it) on this machine's [[host]]."
+}
+
 main() {
   parse_args "$@"
+  if [ -n "$OUTPOST_KEY" ]; then setup_outpost; return; fi
+  if [ "$OUTPOST_REMOVE" -eq 1 ]; then remove_outpost; return; fi
   if [ "$UNINSTALL" -eq 1 ]; then uninstall; return; fi
   get_files
   install_files

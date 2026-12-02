@@ -102,12 +102,12 @@ if the evaluation set below shows the plain model failing in ways a prompt can't
 
 - `walldeck outpost`: a subcommand of the existing binary. The same release artifacts and
   install path are used.
-- Setup script `deploy/add-outpost.sh <pi>` (same style as `send-errors.sh`): creates the
+- Setup with `install.sh --outpost KEY` (`--outpost-remove` to undo): creates the
   system user `walldeck-outpost`, installs the binary, adds the Pi's caretaker public key
   to that user's `authorized_keys` as
-  `restrict,command="sudo /usr/local/bin/walldeck outpost"`, and a sudoers line allowing
+  `restrict,command="sudo -n /usr/local/bin/walldeck outpost"`, and a sudoers line allowing
   exactly that command. The Pi's key is separate from the metrics key.
-- Requests arrive as one JSON object in `SSH_ORIGINAL_COMMAND`
+- Requests arrive as one JSON object on stdin (sudo clears `SSH_ORIGINAL_COMMAND`)
   (`{"tool": "...", "args": {...}}`), are validated strictly (known tool, typed args,
   unit names match `^[A-Za-z0-9@._:-]+$`), and answer one JSON object. Anything else is
   refused and logged locally.
@@ -198,7 +198,7 @@ daily_recap = "08:00"
 [[host]]
 name = "rhel-server"
 address = "192.168.1.20"
-outpost = true                   # default false; needs deploy/add-outpost.sh there
+outpost = true                   # default false; needs install.sh --outpost KEY there
 
 [[checkin]]
 name = "nightly-backup"
@@ -212,8 +212,8 @@ unit = "nightly-backup.service"  # lets start_job rerun it
 - `install.sh --caretaker` on the Pi: installs `walldeck-model.service`, the llama.cpp
   server, and the model file (downloaded with checksum), generates the caretaker SSH key,
   and prints the one line to run on each machine:
-  `curl -fsSL .../deploy/add-outpost.sh | sudo sh -s -- <pi>`.
-- `install.sh --uninstall` also removes these; `add-outpost.sh --remove` on a machine
+  `curl -fsSL .../install.sh | sudo sh -s -- --outpost KEY`.
+- `install.sh --uninstall` also removes these; `install.sh --outpost-remove` on a machine
   removes the user, key and sudoers line.
 
 ### 8. Testing and evaluation
