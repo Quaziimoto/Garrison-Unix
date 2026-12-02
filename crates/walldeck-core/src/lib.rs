@@ -10,6 +10,7 @@ pub mod github;
 pub mod hub;
 pub mod metrics;
 pub mod news;
+pub mod outpost;
 pub mod remote;
 pub mod sports;
 pub mod state;
