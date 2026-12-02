@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The agent loop: the model asks for tools, walldeck runs them, until it answers.
+//!
+//! Every outcome is a [`ChatEvent`]; when the client leaves, the loop stops at once and
+//! drops whatever model request or tool call is in flight.
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use crate::caretaker::model::{Message, Model, ModelError, ToolCall, Turn};
+use crate::caretaker::toolbox::{ToolOutcome, Toolbox};
+use crate::config::Caretaker;
+
+/// Added before the last turn once the model has used all its tool calls.
+pub const FINAL_NOTE: &str = "You have used all your tool calls. Answer now with what you found, and say what you could not check.";
+
+/// How far one conversation may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Most tool calls, counted across the whole conversation.
+    pub max_steps: u32,
+    /// When the conversation gives up.
+    pub deadline: Instant,
+}
+
+impl Limits {
+    /// The configured limits, with the deadline counted from now.
+    pub fn from_config(c: &Caretaker) -> Limits {
+        Limits {
+            max_steps: c.max_steps,
+            deadline: Instant::now() + Duration::from_secs(u64::from(c.max_minutes) * 60),
+        }
+    }
+}
+
+/// What the client sees of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatEvent {
+    /// A tool was called (on `host`, when it got that far).
+    Tool { tool: String, host: Option<String> },
+    /// A piece of the model's answer.
+    Text(String),
+    /// The answer is complete.
+    Done,
+    /// The conversation failed; one plain sentence.
+    Error(String),
+}
+
+/// The client left: stop now.
+struct Gone;
+
+/// Talks to the model until it answers, running the tools it asks for. Never fails:
+/// every outcome is sent as an event, and it returns as soon as the client leaves.
+pub async fn run_chat(
+    model: &impl Model,
+    tools: &impl Toolbox,
+    tool_schemas: &[Value],
+    system: String,
+    history: Vec<Message>,
+    limits: Limits,
+    events: &mpsc::Sender<ChatEvent>,
+) {
+    let _ = chat(model, tools, tool_schemas, system, history, limits, events).await;
+}
+
+async fn chat(
+    model: &impl Model,
+    tools: &impl Toolbox,
+    tool_schemas: &[Value],
+    system: String,
+    history: Vec<Message>,
+    limits: Limits,
+    events: &mpsc::Sender<ChatEvent>,
+) -> Result<(), Gone> {
+    if events.is_closed() {
+        return Err(Gone);
+    }
+    let mut messages = Vec::with_capacity(history.len() + 1);
+    messages.push(Message::system(system));
+    messages.extend(history);
+    let mut steps: u32 = 0;
+    loop {
+        let last = steps >= limits.max_steps;
+        if last {
+            messages.push(Message::system(FINAL_NOTE));
+        }
+        let offered = if last { &[][..] } else { tool_schemas };
+        let turn = match model_turn(model, &messages, offered, limits.deadline, events).await? {
+            Ok(turn) => turn,
+            Err(e) => return send(events, ChatEvent::Error(e.to_string())).await,
+        };
+        // on the last turn, tool calls are ignored: its text (if any) is the answer
+        if last || turn.tool_calls.is_empty() {
+            return send(events, ChatEvent::Done).await;
+        }
+
+        // run the calls that fit in the step limit; only those go into the history,
+        // so every call the model sees has its result
+        let room = (limits.max_steps - steps) as usize;
+        let mut calls: Vec<ToolCall> = turn.tool_calls.into_iter().take(room).collect();
+        for c in &mut calls {
+            steps += 1;
+            if c.id.is_empty() {
+                c.id = format!("call_{steps}");
+            }
+        }
+        let mut assistant = Message::assistant(turn.content);
+        assistant.tool_calls = calls.clone();
+        messages.push(assistant);
+        for c in calls {
+            let outcome: ToolOutcome = tokio::select! {
+                o = tools.call(&c.name, &c.arguments) => o,
+                _ = events.closed() => return Err(Gone),
+            };
+            send(
+                events,
+                ChatEvent::Tool {
+                    tool: c.name,
+                    host: outcome.host,
+                },
+            )
+            .await?;
+            messages.push(Message::tool_result(c.id, outcome.text));
+        }
+    }
+}
+
+async fn send(events: &mpsc::Sender<ChatEvent>, e: ChatEvent) -> Result<(), Gone> {
+    events.send(e).await.map_err(|_| Gone)
+}
+
+/// One model turn, its text forwarded as it streams, given up when the client leaves.
+async fn model_turn(
+    model: &impl Model,
+    messages: &[Message],
+    tools: &[Value],
+    deadline: Instant,
+    events: &mpsc::Sender<ChatEvent>,
+) -> Result<Result<Turn, ModelError>, Gone> {
+    // `on_text` can't wait for room in `events`, so pieces pass through a local queue
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let mut on_text = move |s: &str| {
+        if !s.is_empty() {
+            let _ = tx.send(s.to_string());
+        }
+    };
+    let turn = model.turn(messages, tools, deadline, &mut on_text);
+    tokio::pin!(turn);
+    let result = loop {
+        tokio::select! {
+            r = &mut turn => break r,
+            Some(piece) = rx.recv() => send(events, ChatEvent::Text(piece)).await?,
+            _ = events.closed() => return Err(Gone),
+        }
+    };
+    while let Ok(piece) = rx.try_recv() {
+        send(events, ChatEvent::Text(piece)).await?;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caretaker::model::Role;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    type Reply = Result<Turn, ModelError>;
+    type Responder = Box<dyn Fn(&[Value]) -> Reply + Send + Sync>;
+
+    /// Pops scripted replies; once they run out, asks `fallback`.
+    struct FakeModel {
+        script: Mutex<VecDeque<Reply>>,
+        fallback: Responder,
+        /// Text sent to `on_text`; when empty, the turn's content goes as one piece.
+        pieces: Vec<String>,
+        /// The messages and tools of every call.
+        calls: Mutex<Vec<(Vec<Message>, Vec<Value>)>>,
+    }
+
+    impl FakeModel {
+        fn scripted(replies: Vec<Reply>) -> FakeModel {
+            FakeModel {
+                script: Mutex::new(replies.into()),
+                fallback: Box::new(|_| panic!("the script ran out")),
+                pieces: Vec::new(),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(Vec<Message>, Vec<Value>)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Model for FakeModel {
+        async fn turn(
+            &self,
+            messages: &[Message],
+            tools: &[Value],
+            _deadline: Instant,
+            on_text: &mut (dyn FnMut(&str) + Send),
+        ) -> Result<Turn, ModelError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((messages.to_vec(), tools.to_vec()));
+            let next = self.script.lock().unwrap().pop_front();
+            let reply = next.unwrap_or_else(|| (self.fallback)(tools));
+            if let Ok(t) = &reply {
+                if self.pieces.is_empty() {
+                    if !t.content.is_empty() {
+                        on_text(&t.content);
+                    }
+                } else {
+                    for p in &self.pieces {
+                        on_text(p);
+                    }
+                }
+            }
+            reply
+        }
+    }
+
+    struct FakeTools;
+
+    impl Toolbox for FakeTools {
+        async fn call(&self, name: &str, _arguments: &str) -> ToolOutcome {
+            ToolOutcome {
+                host: Some("rhel".into()),
+                text: format!("{name} ok"),
+            }
+        }
+    }
+
+    fn call(id: &str, name: &str) -> Turn {
+        Turn {
+            content: String::new(),
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: "{}".into(),
+            }],
+        }
+    }
+
+    fn answer(text: &str) -> Turn {
+        Turn {
+            content: text.into(),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    fn limits(max_steps: u32) -> Limits {
+        Limits {
+            max_steps,
+            deadline: Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    fn schema() -> Vec<Value> {
+        vec![serde_json::json!({"type": "function", "function": {"name": "overview"}})]
+    }
+
+    /// Runs a chat to the end and returns every event sent.
+    async fn run(model: &FakeModel, max_steps: u32) -> Vec<ChatEvent> {
+        let (tx, mut rx) = mpsc::channel(64);
+        let history = vec![Message::user("how is rhel?")];
+        run_chat(
+            model,
+            &FakeTools,
+            &schema(),
+            "SYS".into(),
+            history,
+            limits(max_steps),
+            &tx,
+        )
+        .await;
+        drop(tx);
+        let mut out = Vec::new();
+        while let Some(e) = rx.recv().await {
+            out.push(e);
+        }
+        out
+    }
+
+    fn text(s: &str) -> ChatEvent {
+        ChatEvent::Text(s.into())
+    }
+
+    fn rhel_tool(name: &str) -> ChatEvent {
+        ChatEvent::Tool {
+            tool: name.into(),
+            host: Some("rhel".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn answer_without_tools() {
+        let mut model = FakeModel::scripted(vec![Ok(answer("All fine"))]);
+        model.pieces = vec!["All ".into(), "fine".into()];
+        let events = run(&model, 8).await;
+        assert_eq!(events, vec![text("All "), text("fine"), ChatEvent::Done]);
+        let calls = model.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0[0], Message::system("SYS"));
+        assert_eq!(calls[0].0[1], Message::user("how is rhel?"));
+        assert_eq!(calls[0].1, schema());
+    }
+
+    #[tokio::test]
+    async fn tool_then_answer() {
+        let model =
+            FakeModel::scripted(vec![Ok(call("c1", "overview")), Ok(answer("rhel is fine"))]);
+        let events = run(&model, 8).await;
+        assert_eq!(
+            events,
+            vec![rhel_tool("overview"), text("rhel is fine"), ChatEvent::Done]
+        );
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2);
+        let msgs = &calls[1].0;
+        let n = msgs.len();
+        assert_eq!(msgs[n - 2].role, Role::Assistant);
+        assert_eq!(msgs[n - 2].tool_calls, call("c1", "overview").tool_calls);
+        assert_eq!(msgs[n - 1], Message::tool_result("c1", "overview ok"));
+    }
+
+    #[tokio::test]
+    async fn step_limit_forces_an_answer() {
+        let mut model = FakeModel::scripted(Vec::new());
+        model.fallback = Box::new(|tools| {
+            Ok(if tools.is_empty() {
+                answer("best effort")
+            } else {
+                call("c", "overview")
+            })
+        });
+        let events = run(&model, 2).await;
+        let tools = events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::Tool { .. }))
+            .count();
+        assert_eq!(tools, 2);
+        assert_eq!(events.last(), Some(&ChatEvent::Done));
+        assert!(events.contains(&text("best effort")));
+        let calls = model.calls();
+        let (msgs, tools) = calls.last().unwrap();
+        assert!(tools.is_empty());
+        assert!(msgs.contains(&Message::system(FINAL_NOTE)));
+        assert_eq!(
+            FINAL_NOTE,
+            "You have used all your tool calls. Answer now with what you found, and say what you could not check."
+        );
+    }
+
+    #[tokio::test]
+    async fn last_turn_tool_calls_still_end_with_done() {
+        let mut model = FakeModel::scripted(Vec::new());
+        model.fallback = Box::new(|_| {
+            let mut t = call("c", "overview");
+            t.content = "partial".into();
+            Ok(t)
+        });
+        let events = run(&model, 1).await;
+        assert_eq!(
+            events,
+            vec![
+                text("partial"),
+                rhel_tool("overview"),
+                text("partial"),
+                ChatEvent::Done
+            ]
+        );
+        assert_eq!(model.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn many_calls_in_one_turn_stop_at_the_limit() {
+        let mut turn = call("a", "overview");
+        turn.tool_calls.extend(call("b", "logs").tool_calls);
+        turn.tool_calls.extend(call("c", "disk_usage").tool_calls);
+        let model = FakeModel::scripted(vec![Ok(turn), Ok(answer("done"))]);
+        let events = run(&model, 2).await;
+        assert_eq!(
+            events,
+            vec![
+                rhel_tool("overview"),
+                rhel_tool("logs"),
+                text("done"),
+                ChatEvent::Done
+            ]
+        );
+        // every tool call the model sees has its result
+        let calls = model.calls();
+        let msgs = &calls[1].0;
+        let asked: usize = msgs.iter().map(|m| m.tool_calls.len()).sum();
+        let answered = msgs.iter().filter(|m| m.role == Role::Tool).count();
+        assert_eq!((asked, answered), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn empty_ids_are_made_up() {
+        let mut model = FakeModel::scripted(vec![Ok(call("", "overview"))]);
+        model.fallback = Box::new(|tools| {
+            Ok(if tools.is_empty() {
+                answer("x")
+            } else {
+                call("", "")
+            })
+        });
+        let events = run(&model, 2).await;
+        // an empty name still goes to the toolbox, which answers for it
+        assert!(events.contains(&rhel_tool("")));
+        let calls = model.calls();
+        let msgs = &calls.last().unwrap().0;
+        let ids: Vec<_> = msgs
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().map(|c| c.id.clone()))
+            .collect();
+        let result_ids: Vec<_> = msgs.iter().filter_map(|m| m.tool_call_id.clone()).collect();
+        assert_eq!(ids, vec!["call_1", "call_2"]);
+        assert_eq!(result_ids, ids);
+    }
+
+    #[tokio::test]
+    async fn deadline_ends_with_error() {
+        let model = FakeModel::scripted(vec![Err(ModelError::Timeout)]);
+        let events = run(&model, 8).await;
+        match events.last() {
+            Some(ChatEvent::Error(m)) => assert!(!m.is_empty()),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stops_when_receiver_dropped() {
+        let mut model = FakeModel::scripted(Vec::new());
+        model.fallback = Box::new(|_| Ok(call("c", "overview")));
+        let (tx, rx) = mpsc::channel(64);
+        drop(rx);
+        let schemas = schema();
+        let chat = run_chat(
+            &model,
+            &FakeTools,
+            &schemas,
+            "SYS".into(),
+            vec![Message::user("hi")],
+            limits(8),
+            &tx,
+        );
+        tokio::time::timeout(Duration::from_secs(1), chat)
+            .await
+            .expect("run_chat returns at once");
+        assert!(model.calls().len() <= 1);
+    }
+
+    /// Sets its flag when dropped.
+    struct Guard(Arc<AtomicBool>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct SlowModel {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Model for SlowModel {
+        async fn turn(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _deadline: Instant,
+            _on_text: &mut (dyn FnMut(&str) + Send),
+        ) -> Result<Turn, ModelError> {
+            let _guard = Guard(self.dropped.clone());
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(answer("too late"))
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_dropped_mid_turn_cancels_model() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let model = SlowModel {
+            dropped: dropped.clone(),
+        };
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(rx);
+        });
+        let schemas = schema();
+        let chat = run_chat(
+            &model,
+            &FakeTools,
+            &schemas,
+            "SYS".into(),
+            vec![Message::user("hi")],
+            limits(8),
+            &tx,
+        );
+        tokio::time::timeout(Duration::from_secs(1), chat)
+            .await
+            .expect("run_chat returns soon after the client leaves");
+        assert!(dropped.load(Ordering::SeqCst), "the model turn was dropped");
+    }
+
+    #[test]
+    fn the_chat_can_be_spawned() {
+        fn assert_send<T: Send>(_: &T) {}
+        let model = FakeModel::scripted(Vec::new());
+        let (tx, _rx) = mpsc::channel(1);
+        let chat = run_chat(
+            &model,
+            &FakeTools,
+            &[],
+            String::new(),
+            Vec::new(),
+            limits(1),
+            &tx,
+        );
+        assert_send(&chat);
+    }
+
+    #[test]
+    fn limits_follow_the_config() {
+        let c = Caretaker {
+            max_steps: 3,
+            max_minutes: 2,
+            ..Caretaker::default()
+        };
+        let before = Instant::now();
+        let l = Limits::from_config(&c);
+        let after = Instant::now();
+        assert_eq!(l.max_steps, 3);
+        let two_minutes = Duration::from_secs(120);
+        assert!(before + two_minutes <= l.deadline && l.deadline <= after + two_minutes);
+    }
+}

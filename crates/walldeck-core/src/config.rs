@@ -25,10 +25,19 @@ pub struct Config {
     pub caretaker: Caretaker,
 }
 
-/// The caretaker's reach into other machines (see "Caretaker outposts" in the README).
+/// The caretaker: the local model and its reach into other machines (see "Caretaker
+/// model" and "Caretaker outposts" in the README).
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Caretaker {
+    /// Whether the chat with the local model is on.
+    pub enabled: bool,
+    /// Where llama-server listens.
+    pub model_url: String,
+    /// Most tool calls in one conversation.
+    pub max_steps: u32,
+    /// Longest one conversation may take.
+    pub max_minutes: u32,
     /// The ssh key that reaches each machine's outpost (and nothing else).
     pub outpost_key: PathBuf,
 }
@@ -36,6 +45,10 @@ pub struct Caretaker {
 impl Default for Caretaker {
     fn default() -> Self {
         Caretaker {
+            enabled: false,
+            model_url: "http://127.0.0.1:8081".into(),
+            max_steps: 8,
+            max_minutes: 5,
             outpost_key: PathBuf::from("/var/lib/walldeck/caretaker_key"),
         }
     }
@@ -663,6 +676,16 @@ impl Config {
         if self.intervals.down_after == 0 {
             out.push("intervals.down_after must be at least 1".into());
         }
+        let ct = &self.caretaker;
+        if !(1..=20).contains(&ct.max_steps) {
+            out.push("caretaker.max_steps must be between 1 and 20".into());
+        }
+        if !(1..=30).contains(&ct.max_minutes) {
+            out.push("caretaker.max_minutes must be between 1 and 30".into());
+        }
+        if !(ct.model_url.starts_with("http://") || ct.model_url.starts_with("https://")) {
+            out.push("caretaker.model_url must start with http:// or https://".into());
+        }
         if self.server.listen.parse::<std::net::SocketAddr>().is_err() {
             out.push(format!(
                 "server.listen \"{}\" is not an address like 127.0.0.1:8080",
@@ -900,6 +923,80 @@ mod tests {
         assert_eq!(back, c);
         assert!(parse("[caretaker]\noutpost_key = \"/k\"\n").is_ok());
         assert!(parse("[caretaker]\nkey = \"/k\"\n").is_err());
+    }
+
+    #[test]
+    fn caretaker_defaults_and_problems() {
+        let c = parse("").unwrap().caretaker;
+        assert!(!c.enabled);
+        assert_eq!(c.model_url, "http://127.0.0.1:8081");
+        assert_eq!((c.max_steps, c.max_minutes), (8, 5));
+        let problems = |c: Caretaker| {
+            Config {
+                caretaker: c,
+                ..Config::default()
+            }
+            .problems()
+        };
+        let base = Caretaker::default;
+        assert_eq!(
+            problems(Caretaker {
+                max_steps: 0,
+                ..base()
+            }),
+            vec!["caretaker.max_steps must be between 1 and 20"]
+        );
+        assert_eq!(
+            problems(Caretaker {
+                max_steps: 21,
+                ..base()
+            }),
+            vec!["caretaker.max_steps must be between 1 and 20"]
+        );
+        assert_eq!(
+            problems(Caretaker {
+                max_minutes: 31,
+                ..base()
+            }),
+            vec!["caretaker.max_minutes must be between 1 and 30"]
+        );
+        assert_eq!(
+            problems(Caretaker {
+                max_minutes: 0,
+                ..base()
+            }),
+            vec!["caretaker.max_minutes must be between 1 and 30"]
+        );
+        assert_eq!(
+            problems(Caretaker {
+                model_url: "ftp://x".into(),
+                ..base()
+            }),
+            vec!["caretaker.model_url must start with http:// or https://"]
+        );
+        assert!(
+            problems(Caretaker {
+                max_steps: 20,
+                max_minutes: 30,
+                model_url: "https://m".into(),
+                ..base()
+            })
+            .is_empty()
+        );
+        let example =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../walldeck.example.toml");
+        let ex = Config::load(&example).unwrap();
+        assert!(ex.problems().is_empty());
+        assert_eq!(ex.caretaker, Caretaker::default());
+        // the new keys load and survive the settings page's save
+        let c = parse(
+            "[caretaker]\nenabled = true\nmodel_url = \"http://pi:8081\"\nmax_steps = 3\nmax_minutes = 2\n",
+        )
+        .unwrap();
+        assert!(c.caretaker.enabled);
+        assert_eq!(c.caretaker.model_url, "http://pi:8081");
+        let back = Config::parse(&c.to_toml().unwrap(), Path::new("t")).unwrap();
+        assert_eq!(back, c);
     }
 
     #[test]

@@ -68,7 +68,7 @@ fn first_chars(s: &str, n: usize) -> &str {
     }
 }
 
-fn outpost_hosts(cfg: &Config) -> Vec<&str> {
+pub(crate) fn outpost_hosts(cfg: &Config) -> Vec<&str> {
     cfg.hosts
         .iter()
         .filter(|h| h.outpost)
