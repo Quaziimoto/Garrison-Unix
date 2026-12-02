@@ -210,17 +210,20 @@ log in by key with no prompt: test with `ssh -o BatchMode=yes user@host true`.
 
 ## Caretaker outposts
 
-The caretaker on the Pi can ask your other machines what's wrong with them and, if a
-machine allows it, fix a few simple things. Each machine it may reach runs a small
+The caretaker on the Pi can ask your other machines what's wrong with them and fix a
+few simple things (on by default; see below). Each machine it may reach runs a small
 "outpost": the Pi logs in with its own SSH key and gets `walldeck outpost`, nothing else.
 
 **What the key can and cannot do.** The caretaker key can only run `walldeck outpost`
 on the machine. That program answers a fixed set of questions (overview, a unit's
 status, recent logs, top processes, disk usage, what a cleanup would free) and performs
-at most four kinds of fix, each rate-limited and only as the machine's own policy in
-`/etc/walldeck-outpost/outpost.toml` allows: restart a unit, vacuum the journal, clean the
-package cache, start a job. It cannot open a shell, run any other command, forward
-ports, or change files other than through those fixes. Some units (sshd, networking,
+at most four kinds of fix as root, each rate-limited and within the machine's own policy
+in `/etc/walldeck-outpost/outpost.toml`. **Fixes are on by default:** with nothing
+configured, it may restart a failed unit, vacuum the journal down to 500M and clean the
+package cache. It starts a job only when that unit is listed in `start_allow`, and
+restarts a still-running unit only when it is listed in `restart_allow`. Set
+`fixes = false` in that file to only let it look. It cannot open a shell, run any
+other command, forward ports, or change files other than through those fixes. Some units (sshd, networking,
 dbus, systemd, walldeck, logins and display managers) are never touched, whatever the
 policy says. Every request is logged to the machine's journal (`journalctl -t walldeck-outpost`).
 It is a separate key from the one used for SSH stats.
@@ -242,9 +245,9 @@ It is a separate key from the one used for SSH stats.
    system user `walldeck-outpost` whose `authorized_keys` forces
    `sudo -n /usr/local/bin/walldeck outpost` for that key (with `restrict`), adds
    `/etc/sudoers.d/walldeck-outpost` allowing exactly that one command as root, and
-   writes `/etc/walldeck-outpost/outpost.toml` with every setting commented out (`fixes = false`
-   there means look, never touch). `--outpost-remove` undoes it; add `--purge` to also
-   remove `outpost.toml`. The policy lives in its own directory, writable by root only;
+   writes `/etc/walldeck-outpost/outpost.toml` with every setting commented out, so the
+   defaults apply and fixes are on; set `fixes = false` there to only let it look.
+   `--outpost-remove` undoes it; add `--purge` to also remove `outpost.toml`. The policy lives in its own directory, writable by root only;
    the outpost refuses every fix if the file or its directory is writable by anyone else.
    If the machine's `sshd_config` has `AllowUsers` or `AllowGroups`, add `walldeck-outpost`
    there (and reload sshd), or the Pi can't log in.

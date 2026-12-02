@@ -367,6 +367,12 @@ setup_outpost() {
     umask 022
     cat > "$OUTPOST_POLICY" <<'EOF'
 # What the walldeck caretaker may fix on this machine (`walldeck outpost`).
+#
+# FIXES ARE ON BY DEFAULT. With nothing set here, the caretaker may (as root, rate-limited)
+# restart a failed unit, vacuum the journal down to 500M and clean the package cache.
+# It starts a job only if the unit is in start_allow. To only let it look, change the
+# fixes line below to: fixes = false
+#
 # Every field is optional; the value shown is the default. Lists hold unit names
 # ("nginx" means nginx.service); a trailing * matches by prefix.
 #
