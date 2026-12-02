@@ -39,14 +39,14 @@ function renderBar() {
   $("demo").hidden = !(state && state.demo);
 
   const d = new Date();
-  $("clock").textContent = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  $("clock").textContent = WD.timeOf(d);
   $("date").textContent = d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
 
   const off = !!state && !connected();
   $("offline").hidden = !off;
   if (off) $("offline-head").textContent = `No data from walldeck since ${WD.fmtClock(lastEventMs / 1000 + skew)}`;
 
-  $("title").textContent = state ? `${state.title} · walldeck ${state.version}` : "walldeck";
+  $("title").textContent = state ? `${state.display.title} · walldeck ${state.version}` : "walldeck";
   $("heartbeat").textContent = state ? `updated ${WD.fmtAgo(now() - state.generated_at)}` : "";
 
   const ce = $("config-error");
@@ -99,7 +99,7 @@ function serversPanel() {
   const head = el("div", "panel-head");
   head.append(el("h2", null, "Servers"), el("span", "aside", `${state.hosts.length} hosts`));
   const tiles = el("div", "tiles");
-  const narrow = WD.layout(state.panels.filter((x) => WD.IMPLEMENTED.includes(x))).serversShareRow;
+  const narrow = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width).serversShareRow;
   const cols = WD.gridColumns(state.hosts.length, narrow);
   tiles.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
   // three rows of tiles leave no room for bars: numbers on one line instead
@@ -130,7 +130,7 @@ function serversPanel() {
 
 function errorsPanel() {
   // sharing the right column with sports leaves room for two rows
-  const withSports = state.panels.includes("sports") && (state.sports || []).length > 0;
+  const withSports = state.display.panels.includes("sports") && (state.sports || []).length > 0;
   const m = WD.errorsModel(state, now(), withSports ? 2 : WD.MAX_ERROR_ROWS);
   const p = el("section", `panel errors-panel${m.stale ? " stale" : ""}`);
   p.style.gridArea = "errors";
@@ -244,15 +244,29 @@ const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel
 function renderGrid() {
   const grid = $("grid");
   if (!state) return grid.replaceChildren();
-  const want = state.panels.filter((p) => WD.IMPLEMENTED.includes(p));
-  const lay = WD.layout(want);
+  const want = state.display.panels.filter((p) => WD.IMPLEMENTED.includes(p));
+  const lay = WD.layout(want, state.display.servers_width);
   grid.style.gridTemplateAreas = lay.areas;
   grid.style.gridTemplateColumns = lay.columns;
   grid.style.gridTemplateRows = lay.rows;
   grid.replaceChildren(...lay.shown.map((name) => PANELS[name]()));
 }
 
+/** Text size and clock format from display settings. The page is designed at 1920×1080;
+ *  scaling draws it at that size divided by the scale, then zooms it to fill the screen. */
+function applyDisplay() {
+  const d = state ? state.display : null;
+  WD.setClock(d ? d.clock : "12h");
+  const s = d && d.scale ? d.scale : 1;
+  const screen = $("screen");
+  screen.style.width = `${100 / s}vw`;
+  screen.style.height = `${100 / s}vh`;
+  screen.style.transform = s === 1 ? "" : `scale(${s})`;
+  screen.style.transformOrigin = "top left";
+}
+
 function render() {
+  applyDisplay();
   renderBar();
   renderBanner();
   renderGrid();

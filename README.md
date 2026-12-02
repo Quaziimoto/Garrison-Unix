@@ -30,8 +30,29 @@ For a TV-like view, open it fullscreen at 1920×1080 (F11), or
 
 ```sh
 cargo test                                  # Rust: config, checks, state rules, API
-node --test crates/walldeck/web/*.test.js   # page logic: summaries, tiles, layout
+node --test crates/walldeck/web/*.test.js   # page logic: summaries, tiles, layout, settings
 ```
+
+## Settings
+
+Open `/settings` (e.g. <http://127.0.0.1:8080/settings>, or `http://pi-manager:8080/settings`
+from your desk) to change everything without editing files:
+
+- **Wall**: title, text size (for viewing distance), 12/24-hour clock, how wide the
+  servers panel is, and which panels show in which order.
+- **Servers**: add, remove and reorder machines; address, how stats are collected, SSH
+  user and port, ports and web addresses that must answer, ping on or off.
+- **Errors**: which journals to follow, how long to keep history, check-ins (with the
+  `curl` line each job should run).
+- **Sports**: teams, where their data comes from, leagues (common ones in a list, any
+  ESPN league by path), polling and how long results stay up.
+- **Advanced**: check timings, warning thresholds, listen address.
+
+Saving checks the whole config first; a mistake is listed and nothing is written. A good
+save writes `walldeck.toml` (keeping the previous one as `walldeck.toml.bak`) and the wall
+updates within about 2 seconds. Comments in a hand-written file are not kept on save.
+Saving needs `WALLDECK_TOKEN` when one is set, otherwise it only works from the walldeck
+machine itself. In `--demo` the page is read-only.
 
 ## Errors
 
@@ -99,6 +120,9 @@ See `walldeck.example.toml` for every option.
 | `POST /api/ingest` | `{host, source, message, level?}` from scripts (token) |
 | `POST /api/checkin/<job>[?status=fail]` | A job reporting in; body = failure message (token) |
 | `GET /admin` | Desk page to browse and acknowledge errors |
+| `GET /settings` | Desk page to change every setting |
+| `GET /api/config` | The running config as JSON |
+| `POST /api/config` | Save a whole config (token); `400 {problems}` when it isn't valid |
 | `GET /logos/<file>` | Cached team logos |
 
 ## Metrics over SSH
@@ -113,8 +137,8 @@ log in by key with no prompt: test with `ssh -o BatchMode=yes user@host true`.
 cross build --release --target aarch64-unknown-linux-gnu -p walldeck   # or cargo build on the Pi
 sudo install -m 755 target/aarch64-unknown-linux-gnu/release/walldeck /usr/local/bin/
 sudo useradd --system --home /var/lib/walldeck walldeck
-sudo install -d -o root -g walldeck -m 750 /etc/walldeck
-sudo install -m 640 -g walldeck walldeck.example.toml /etc/walldeck/walldeck.toml   # set listen = "0.0.0.0:8080"
+sudo install -d -o walldeck -g walldeck -m 750 /etc/walldeck      # walldeck saves settings here
+sudo install -m 640 -o walldeck -g walldeck walldeck.example.toml /etc/walldeck/walldeck.toml   # set listen = "0.0.0.0:8080"
 sudo cp deploy/walldeck.service /etc/systemd/system/ && sudo systemctl enable --now walldeck
 ```
 

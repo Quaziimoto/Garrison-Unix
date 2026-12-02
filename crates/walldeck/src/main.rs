@@ -184,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
                 hub.set_logo_dir(logos);
                 hub
             };
+            let config_path = scenario.is_none().then(|| path.clone());
             let token = std::env::var("WALLDECK_TOKEN")
                 .ok()
                 .filter(|t| !t.is_empty());
@@ -207,6 +208,7 @@ async fn main() -> anyhow::Result<()> {
                     hub,
                     web_dir,
                     token,
+                    config_path,
                 })
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )

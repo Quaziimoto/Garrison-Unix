@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>walldeck settings</title>
+<style>
+:root {
+  --bg: #1b1a18; --panel: #23221f; --field: #2b2926; --line: #3a3834; --text: #ebe6dd;
+  --muted: #a8a296; --ok: #86b98b; --warn: #e6ad4f; --down: #e0675a; --accent: #8fb3d9;
+  font-family: "Inter", "Noto Sans", "DejaVu Sans", system-ui, sans-serif; font-size: 15px;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg: #f6f4ef; --panel: #ffffff; --field: #fbfaf7; --line: #dcd8cf; --text: #24221e;
+    --muted: #6b665d; --ok: #3d7a44; --warn: #9a6512; --down: #b3392d; --accent: #2f6aa3; color-scheme: light; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); padding-bottom: 90px; }
+header { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 20px; margin: 0; flex: 1 1 auto; }
+nav a { color: var(--accent); margin-right: 14px; text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+main { max-width: 980px; margin: 0 auto; padding: 16px; }
+section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+section.card > h2 { font-size: 17px; margin: 0 0 4px; }
+section.card > p.lead { color: var(--muted); margin: 0 0 14px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 16px; }
+label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+label.f.wide { grid-column: 1 / -1; }
+label.f .hint { font-size: 12px; color: var(--muted); opacity: .85; }
+label.f.bad input, label.f.bad textarea { border-color: var(--down); }
+label.f.bad .hint { color: var(--down); opacity: 1; }
+input[type=text], input[type=number], input[type=password], select, textarea {
+  font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line);
+  border-radius: 7px; padding: 7px 9px; width: 100%; min-width: 0;
+}
+textarea { min-height: 62px; resize: vertical; font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: 13px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.range { display: flex; align-items: center; gap: 10px; }
+.range input { flex: 1; accent-color: var(--accent); }
+.range output { min-width: 3.2em; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.seg { align-self: flex-start; display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 7px 14px; }
+.seg button[aria-pressed=true] { background: var(--accent); color: var(--bg); }
+button { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+button.danger:hover:not(:disabled) { border-color: var(--down); color: var(--down); }
+button.icon { padding: 4px 9px; }
+.item { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: var(--bg); }
+.item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.item-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panels { list-style: none; margin: 0; padding: 0; }
+.panels li { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.panels li:last-child { border-bottom: 0; }
+.panels li .check { flex: 1; }
+.panels li.off .check span { color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chip { font-size: 12px; border: 1px solid var(--line); border-radius: 99px; padding: 2px 4px 2px 10px; display: inline-flex; align-items: center; gap: 4px; color: var(--text); }
+.chip button { border: 0; padding: 0 6px; font-size: 14px; line-height: 1; }
+code.snippet { display: block; font-size: 12px; color: var(--muted); background: var(--field); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; margin-top: 8px; }
+.notice { border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; border: 1px solid var(--line); }
+.notice.err { border-color: var(--down); color: var(--down); }
+.notice.ok { border-color: var(--ok); color: var(--ok); }
+.notice.warn { border-color: var(--warn); color: var(--warn); }
+.notice ul { margin: 6px 0 0; padding-left: 20px; }
+.savebar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; padding: 12px 16px; }
+.savebar .state { flex: 1 1 auto; color: var(--muted); }
+.savebar .state.dirty { color: var(--warn); }
+.empty { color: var(--muted); margin: 4px 0 10px; }
+@media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>walldeck settings</h1>
+  <nav><a href="/tv/" target="_blank" rel="noopener">Open the wall ↗</a><a href="/admin">Errors</a></nav>
+  <label class="f" style="flex-direction:row;align-items:center;gap:8px" id="token-wrap">
+    token <input type="password" id="token" placeholder="WALLDECK_TOKEN" autocomplete="off" style="width:13em">
+  </label>
+</header>
+<main>
+  <div id="notices"></div>
+  <div id="form"><p class="empty">Loading the current settings…</p></div>
+</main>
+<div class="savebar">
+  <span class="state" id="save-state">No changes</span>
+  <button id="revert" disabled>Undo changes</button>
+  <button id="save" class="primary" disabled>Save</button>
+</div>
+<script src="/tv/settings-model.js"></script>
+<script src="/tv/settings.js"></script>
+</body>
+</html>

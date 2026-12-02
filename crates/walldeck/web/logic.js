@@ -46,8 +46,18 @@
   }
 
   /** "4:57 PM" or "16:57", following the TV's locale. */
+  // display.clock from the config; every time on the page follows it
+  let hour12 = true;
+  function setClock(format) {
+    hour12 = format !== "24h";
+  }
+
+  function timeOf(d) {
+    return d.toLocaleTimeString(hour12 ? "en-US" : "en-GB", { hour: "numeric", minute: "2-digit", hour12 });
+  }
+
   function fmtClock(unix) {
-    return new Date(unix * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return timeOf(new Date(unix * 1000));
   }
 
   function fmtMs(ms) {
@@ -100,7 +110,7 @@
    * CSS grid for the panels to show. Fixed zones from the plan: servers on the left,
    * errors and sports stacked on the right, GitHub and news along the bottom.
    */
-  function layout(panels) {
+  function layout(panels, serversWidth = 63) {
     const has = (p) => panels.includes(p);
     const right = ["errors", "sports"].filter(has);
     const bottom = ["github", "news"].filter(has);
@@ -126,7 +136,7 @@
     const shown = [...new Set(rows.flat())];
     return {
       areas: rows.map((r) => `"${r.join(" ")}"`).join(" "),
-      columns: cols === 2 && right.length && has("servers") ? "1.7fr 1fr" : `repeat(${cols}, 1fr)`,
+      columns: cols === 2 && right.length && has("servers") ? `${serversWidth}fr ${100 - serversWidth}fr` : `repeat(${cols}, 1fr)`,
       // sports sizes to its content when it shares the right column; the rest share what's left
       rows: [
         ...rows.slice(0, topRows).map((r) => (r.includes("sports") && topRows > 1 ? "auto" : "1fr")),
@@ -259,7 +269,7 @@
   /** "Today 7:00 PM", "Tomorrow 1:00 PM", "Sun 1:00 PM", "Dec 14 3:00 PM"; date only when the time isn't known. */
   function fmtWhen(start, now, timeKnown) {
     const d = new Date(start * 1000);
-    const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    const time = timeOf(d);
     const days = Math.round((dayStart(start) - dayStart(now)) / DAY);
     let day;
     if (days === 0) day = "Today";
@@ -359,7 +369,7 @@
 
   const api = {
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
-    fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, isStale, summary,
+    fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
     gridColumns, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
     fmtWhen, countdown, teamLine, featured, sportsModel,
   };

@@ -24,7 +24,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
-#screen { height: 100vh; display: flex; flex-direction: column; padding: 0 40px; }
+#screen { width: 100vw; height: 100vh; display: flex; flex-direction: column; padding: 0 40px; }
 
 /* top bar */
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 26px 0 22px; }
@@ -140,8 +140,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .err-list.compact .err-row { padding: 8px 14px; }
 .err-list.compact .err-msg { -webkit-line-clamp: 1; }
 .err-list.compact .err-icon svg { width: 26px; height: 26px; }
-.err-list.compact .err-calm { font-size: 28px; gap: 8px; }
-.err-list.compact .err-calm svg { width: 48px; height: 48px; }
+.err-list.compact .err-calm { flex-direction: row; font-size: 26px; gap: 12px; }
+.err-list.compact .err-calm svg { width: 34px; height: 34px; }
 .err-calm { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--muted); font-size: 32px; }
 .err-calm svg { width: 64px; height: 64px; color: var(--ok); opacity: .7; }
 .err-foot { color: var(--faint); margin-top: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

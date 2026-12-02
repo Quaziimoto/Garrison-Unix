@@ -19,6 +19,8 @@ RestartSec=3
 StateDirectory=walldeck
 NoNewPrivileges=yes
 ProtectSystem=strict
+# the settings page saves /etc/walldeck/walldeck.toml (and a .bak next to it)
+ReadWritePaths=/etc/walldeck
 ProtectHome=read-only
 PrivateTmp=yes
 

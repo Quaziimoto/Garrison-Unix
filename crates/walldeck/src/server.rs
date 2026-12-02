@@ -28,6 +28,8 @@ pub struct App {
     /// `WALLDECK_TOKEN`: required as `Authorization: Bearer …` on every write. Unset means
     /// writes are only accepted from this machine.
     pub token: Option<String>,
+    /// The config file the settings page saves to; `None` (demo) makes settings read-only.
+    pub config_path: Option<PathBuf>,
 }
 
 /// The page files built into the binary.
@@ -53,6 +55,21 @@ const EMBEDDED: &[(&str, &str, &str)] = &[
         include_str!("../web/admin.html"),
     ),
     (
+        "settings.html",
+        "text/html; charset=utf-8",
+        include_str!("../web/settings.html"),
+    ),
+    (
+        "settings.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/settings.js"),
+    ),
+    (
+        "settings-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/settings-model.js"),
+    ),
+    (
         "style.css",
         "text/css; charset=utf-8",
         include_str!("../web/style.css"),
@@ -70,11 +87,71 @@ pub fn router(app: App) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/admin", get(|s| page(s, Path("admin.html".to_string()))))
         .route("/logos/{file}", get(logo))
+        .route(
+            "/settings",
+            get(|s| page(s, Path("settings.html".to_string()))),
+        )
+        .route("/api/config", get(get_config).post(save_config))
         .route("/api/errors", get(errors))
         .route("/api/errors/{id}/{action}", post(error_action))
         .route("/api/ingest", post(ingest))
         .route("/api/checkin/{name}", post(checkin))
         .with_state(app)
+}
+
+/// The running config, for the settings page.
+async fn get_config(State(app): State<App>) -> Response {
+    Json(serde_json::json!({
+        "config": *app.hub.config(),
+        "path": app.config_path.as_ref().map(|p| p.display().to_string()),
+        "writable": app.config_path.is_some(),
+        "panels": walldeck_core::config::PANELS,
+        "needs_token": app.token.is_some(),
+    }))
+    .into_response()
+}
+
+fn problems(status: StatusCode, list: Vec<String>) -> Response {
+    (status, Json(serde_json::json!({ "problems": list }))).into_response()
+}
+
+/// Save a whole config from the settings page. The file watcher applies it within ~2 s,
+/// exactly as if it had been edited by hand.
+async fn save_config(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    use walldeck_core::config::Config;
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let Some(path) = &app.config_path else {
+        return problems(
+            StatusCode::CONFLICT,
+            vec!["demo mode: settings are read-only (run without --demo to save)".into()],
+        );
+    };
+    let cfg: Config = match body.map(|Json(v)| serde_json::from_value::<Config>(v)) {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return problems(StatusCode::BAD_REQUEST, vec![e.to_string()]),
+        Err(e) => return problems(StatusCode::BAD_REQUEST, vec![e.to_string()]),
+    };
+    let list = cfg.problems();
+    if !list.is_empty() {
+        return problems(StatusCode::BAD_REQUEST, list);
+    }
+    let restart = cfg.server.listen != app.hub.config().server.listen;
+    match cfg.save(path) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "restart_needed": restart,
+        }))
+        .into_response(),
+        Err(e) => problems(StatusCode::INTERNAL_SERVER_ERROR, vec![e.message]),
+    }
 }
 
 /// Cached team logos. Only names walldeck made are served, and SVGs can't run script.
@@ -324,6 +401,7 @@ mod tests {
             hub: Hub::new(Default::default(), true),
             web_dir: None,
             token: token.map(str::to_string),
+            config_path: None,
         }
     }
 

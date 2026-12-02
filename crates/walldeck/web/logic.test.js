@@ -128,7 +128,8 @@ test("layout zones", () => {
   assert.equal(WD.layout(["servers"]).areas, '"servers"');
   const full = WD.layout(["servers", "errors", "sports", "github", "news"]);
   assert.equal(full.areas, '"servers errors" "servers sports" "github news"');
-  assert.equal(full.columns, "1.7fr 1fr");
+  assert.equal(full.columns, "63fr 37fr");
+  assert.equal(WD.layout(["servers", "errors"], 55).columns, "55fr 45fr");
   assert.equal(full.rows, "1fr auto 0.55fr");
   assert.equal(WD.layout(["servers", "sports"]).rows, "1fr");
   assert.equal(full.serversShareRow, true);
@@ -217,6 +218,11 @@ test("fmtWhen and countdown in the wall's timezone", () => {
   assert.equal(WD.fmtWhen(TUE_8PM + 4 * 86400 + 17 * 3600, TUE_8PM, true), "Sun 1:00 PM");
   assert.equal(WD.fmtWhen(TUE_8PM + 13 * 86400, TUE_8PM, true), "Dec 14 8:00 PM");
   assert.equal(WD.fmtWhen(TUE_8PM + 114 * 86400, TUE_8PM, false), "Mar 25");
+  WD.setClock("24h");
+  assert.equal(WD.fmtWhen(TUE_8PM + 17 * 3600, TUE_8PM, true), "Tomorrow 13:00");
+  assert.equal(WD.fmtClock(TUE_8PM), "20:00");
+  WD.setClock("12h");
+  assert.equal(WD.fmtClock(TUE_8PM), "8:00 PM");
   assert.equal(WD.countdown(TUE_8PM + 45 * 60, TUE_8PM), "in 45 min");
   assert.equal(WD.countdown(TUE_8PM + 3 * 3600 + 720, TUE_8PM), "in 3 h 12 min");
   assert.equal(WD.countdown(TUE_8PM + 4 * 86400, TUE_8PM), "in 4 days");

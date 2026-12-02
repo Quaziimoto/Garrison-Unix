@@ -134,6 +134,11 @@ pub struct Display {
     /// Which panels show, in order.
     pub panels: Vec<String>,
     pub title: String,
+    /// Text and everything else, relative to the 1920×1080 design: 1.2 for a far couch.
+    pub scale: f32,
+    pub clock: ClockFormat,
+    /// Share of the width the servers panel gets when other panels sit beside it, in %.
+    pub servers_width: u8,
 }
 
 impl Default for Display {
@@ -141,9 +146,26 @@ impl Default for Display {
         Display {
             panels: PANELS.iter().map(|s| s.to_string()).collect(),
             title: "Homelab".into(),
+            scale: 1.0,
+            clock: ClockFormat::H12,
+            servers_width: 63,
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub enum ClockFormat {
+    /// "7:05 PM"
+    #[default]
+    #[serde(rename = "12h")]
+    H12,
+    /// "19:05"
+    #[serde(rename = "24h")]
+    H24,
+}
+
+pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.6..=1.6;
+pub const SERVERS_WIDTH_RANGE: std::ops::RangeInclusive<u8> = 40..=80;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
@@ -283,6 +305,26 @@ impl Config {
                 ));
             }
         }
+        if !SCALE_RANGE.contains(&self.display.scale) {
+            out.push(format!(
+                "display.scale must be between {} and {}",
+                SCALE_RANGE.start(),
+                SCALE_RANGE.end()
+            ));
+        }
+        if !SERVERS_WIDTH_RANGE.contains(&self.display.servers_width) {
+            out.push(format!(
+                "display.servers_width must be between {} and {} (percent)",
+                SERVERS_WIDTH_RANGE.start(),
+                SERVERS_WIDTH_RANGE.end()
+            ));
+        }
+        let mut panel_seen = std::collections::HashSet::new();
+        for p in &self.display.panels {
+            if !panel_seen.insert(p.as_str()) {
+                out.push(format!("panel \"{p}\" is listed twice"));
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         for h in &self.hosts {
             if h.name.trim().is_empty() {
@@ -381,6 +423,57 @@ impl Config {
             ));
         }
         out
+    }
+}
+
+const SAVED_HEADER: &str = "\
+# walldeck config, saved by the settings page (/settings).
+# Hand edits are fine too: walldeck reloads this file when it changes. The version
+# before the last save is kept next to it as walldeck.toml.bak.
+# Every option is explained in walldeck.example.toml.
+
+";
+
+impl Config {
+    /// The file the settings page writes. Comments from a hand-written file are not kept
+    /// (the previous file is backed up instead).
+    pub fn to_toml(&self) -> Result<String, String> {
+        let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        Ok(format!("{SAVED_HEADER}{body}"))
+    }
+
+    /// Validate, back up the current file to `.bak`, then replace it atomically.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        let err = |message: String| ConfigError {
+            path: path.to_path_buf(),
+            message,
+        };
+        let problems = self.problems();
+        if !problems.is_empty() {
+            return Err(err(problems.join("; ")));
+        }
+        let text = self.to_toml().map_err(err)?;
+        // what gets written must load back as exactly this config
+        let back = Config::parse(&text, path)?;
+        if &back != self {
+            return Err(err(
+                "internal error: saved config would not load back the same".into(),
+            ));
+        }
+        if path.exists() {
+            let mut bak = path.as_os_str().to_owned();
+            bak.push(".bak");
+            std::fs::copy(path, PathBuf::from(bak)).map_err(|e| err(format!("backup: {e}")))?;
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, text).map_err(|e| err(format!("can't write: {e}")))?;
+        std::fs::rename(&tmp, path).map_err(|e| err(format!("can't replace: {e}")))?;
+        Ok(())
     }
 }
 
@@ -520,6 +613,54 @@ mod tests {
         let e = parse("[[sports.team]]\nname = \"x\"\nprovider = \"espn\"\nid = \"cle\"\n")
             .unwrap_err();
         assert!(e.message.contains("need leagues"));
+    }
+
+    #[test]
+    fn save_round_trips_backs_up_and_refuses_bad_configs() {
+        let dir = std::env::temp_dir().join(format!("walldeck-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("walldeck.toml");
+        let example =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../walldeck.example.toml");
+        let mut cfg = Config::load(&example).unwrap();
+        cfg.display.scale = 1.2;
+        cfg.save(&p).unwrap();
+        assert_eq!(
+            Config::load(&p).unwrap(),
+            cfg,
+            "saved file loads back the same"
+        );
+        assert!(
+            !dir.join("walldeck.toml.bak").exists(),
+            "nothing to back up the first time"
+        );
+        cfg.display.title = "Wall".into();
+        cfg.save(&p).unwrap();
+        let bak = Config::load(&dir.join("walldeck.toml.bak")).unwrap();
+        assert_eq!(bak.display.title, "Homelab", "previous version kept");
+        let before = std::fs::read_to_string(&p).unwrap();
+        cfg.display.servers_width = 5;
+        assert!(cfg.save(&p).unwrap_err().message.contains("servers_width"));
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            before,
+            "a bad config never touches the file"
+        );
+        assert!(before.starts_with("# walldeck config, saved by the settings page"));
+    }
+
+    #[test]
+    fn display_options() {
+        let c = parse("[display]\nscale = 1.25\nclock = \"24h\"\nservers_width = 55\n").unwrap();
+        assert_eq!(c.display.clock, ClockFormat::H24);
+        assert_eq!(c.display.scale, 1.25);
+        let e =
+            parse("[display]\nscale = 3.0\nservers_width = 95\npanels = [\"news\", \"news\"]\n")
+                .unwrap_err();
+        assert!(e.message.contains("display.scale"), "{}", e.message);
+        assert!(e.message.contains("servers_width"));
+        assert!(e.message.contains("listed twice"));
+        assert!(parse("[display]\nclock = \"13h\"\n").is_err());
     }
 
     #[test]

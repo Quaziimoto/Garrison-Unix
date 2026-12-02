@@ -1,0 +1,65 @@
+// Run: node --test crates/walldeck/web/*.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const SM = require("./settings-model.js");
+
+test("parsePorts keeps good ports and reports the rest", () => {
+  assert.deepEqual(SM.parsePorts("22, 443 80"), { ports: [22, 443, 80], bad: [] });
+  assert.deepEqual(SM.parsePorts("22, ssh, 70000, 0"), { ports: [22], bad: ["ssh", "70000", "0"] });
+  assert.deepEqual(SM.parsePorts(""), { ports: [], bad: [] });
+});
+
+test("splitList", () => {
+  assert.deepEqual(SM.splitList(" https://a/ \n\nhttps://b/,https://c/ "), ["https://a/", "https://b/", "https://c/"]);
+});
+
+test("move stays in bounds and never mutates", () => {
+  const a = ["x", "y", "z"];
+  assert.deepEqual(SM.move(a, 0, 1), ["y", "x", "z"]);
+  assert.deepEqual(SM.move(a, 0, -1), ["x", "y", "z"]);
+  assert.deepEqual(SM.move(a, 2, 1), ["x", "y", "z"]);
+  assert.deepEqual(a, ["x", "y", "z"]);
+});
+
+test("panel rows: shown in order, then hidden; back again", () => {
+  const rows = SM.panelRows(["sports", "servers"], ["servers", "errors", "sports", "github", "news"]);
+  assert.deepEqual(rows.map((r) => `${r.name}:${r.on}`), ["sports:true", "servers:true", "errors:false", "github:false", "news:false"]);
+  rows[2].on = true;
+  assert.deepEqual(SM.panelsFromRows(rows), ["sports", "servers", "errors"]);
+});
+
+test("cleanHost: empty optional fields are left out so defaults apply", () => {
+  assert.deepEqual(
+    SM.cleanHost({ name: " rhel ", address: "", ssh_user: " ", ssh_port: "", metrics: "ssh", ping: true, tcp: "22, 443", http: "https://rhel.lan/\n" }),
+    { name: "rhel", metrics: "ssh", ping: true, tcp: [22, 443], http: ["https://rhel.lan/"] });
+  assert.deepEqual(
+    SM.cleanHost({ name: "pi", address: "192.168.1.5", ssh_user: "you", ssh_port: "2222", metrics: "local", ping: false, tcp: [], http: [] }),
+    { name: "pi", metrics: "local", ping: false, tcp: [], http: [], address: "192.168.1.5", ssh_user: "you", ssh_port: 2222 });
+});
+
+test("newHost picks a free name", () => {
+  assert.equal(SM.newHost([{ name: "server-2" }]).name, "server-3");
+  assert.equal(SM.newHost([]).name, "server-1");
+});
+
+test("quickProblems catches the obvious", () => {
+  const cfg = {
+    display: { panels: [] },
+    host: [{ name: "a" }, { name: "a" }, { name: "" }],
+    checkin: [],
+    sports: { team: [{ name: "Browns", provider: "espn", id: "cle", leagues: [] }, { name: "Spirit", provider: "pandascore", id: " " }] },
+  };
+  assert.deepEqual(SM.quickProblems(cfg), [
+    'Two servers are called "a".',
+    "A server has no name.",
+    '"Browns" needs at least one league.',
+    '"Spirit" needs a team id.',
+    "Turn on at least one panel, or the wall will be empty.",
+  ]);
+});
+
+test("league labels", () => {
+  assert.equal(SM.leagueLabel("soccer/eng.1"), "Premier League");
+  assert.equal(SM.leagueLabel("soccer/fra.1"), "soccer/fra.1");
+});

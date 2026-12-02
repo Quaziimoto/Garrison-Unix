@@ -233,8 +233,8 @@ pub struct State {
     pub version: &'static str,
     /// Fake data from `--demo`.
     pub demo: bool,
-    pub title: String,
-    pub panels: Vec<String>,
+    /// Title, panels in order, scale, clock format: everything about how the wall looks.
+    pub display: crate::config::Display,
     pub overall: Status,
     pub hosts: Vec<HostState>,
     /// Keyed by source, e.g. "checks:rhel" or "metrics:desk".
@@ -266,8 +266,7 @@ impl State {
             started_at: now,
             version: env!("CARGO_PKG_VERSION"),
             demo,
-            title: String::new(),
-            panels: Vec::new(),
+            display: cfg.display.clone(),
             overall: Status::Unknown,
             hosts: Vec::new(),
             sources: BTreeMap::new(),
@@ -350,8 +349,7 @@ impl State {
                     })
             })
             .collect();
-        self.title = cfg.display.title.clone();
-        self.panels = cfg.display.panels.clone();
+        self.display = cfg.display.clone();
         self.thresholds = cfg.thresholds.clone();
         self.down_after = cfg.intervals.down_after;
         self.config_error = None;

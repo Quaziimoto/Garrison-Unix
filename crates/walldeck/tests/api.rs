@@ -17,6 +17,15 @@ async fn serve(
     web_dir: Option<std::path::PathBuf>,
     token: Option<String>,
 ) -> String {
+    serve_with(hub, web_dir, token, None).await
+}
+
+async fn serve_with(
+    hub: std::sync::Arc<Hub>,
+    web_dir: Option<std::path::PathBuf>,
+    token: Option<String>,
+    config_path: Option<std::path::PathBuf>,
+) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
@@ -26,6 +35,7 @@ async fn serve(
                 hub,
                 web_dir,
                 token,
+                config_path,
             })
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
@@ -329,4 +339,135 @@ async fn logos_only_serve_safe_names() {
             .status(),
         404
     );
+}
+
+fn temp_config(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("walldeck-settings-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("walldeck.toml");
+    std::fs::write(&p, "[display]\ntitle = \"Before\"\n").unwrap();
+    p
+}
+
+#[tokio::test]
+async fn settings_read_and_save() {
+    let path = temp_config("save");
+    let hub = Hub::new(Config::load(&path).unwrap(), false);
+    let base = serve_with(hub, None, None, Some(path.clone())).await;
+    let got: serde_json::Value = reqwest::get(format!("{base}/api/config"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got["writable"], true);
+    assert_eq!(got["config"]["display"]["title"], "Before");
+    assert_eq!(got["panels"][0], "servers");
+
+    let mut cfg = got["config"].clone();
+    cfg["display"]["title"] = "After".into();
+    cfg["display"]["scale"] = 1.25.into();
+    cfg["host"] = serde_json::json!([{"name": "pi", "metrics": "local", "ping": true, "tcp": [22], "http": []}]);
+    let c = reqwest::Client::new();
+    let r = c
+        .post(format!("{base}/api/config"))
+        .json(&cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let saved = Config::load(&path).unwrap();
+    assert_eq!(saved.display.title, "After");
+    assert_eq!(saved.display.scale, 1.25);
+    assert_eq!(saved.hosts[0].name, "pi");
+    assert!(
+        path.with_extension("toml.bak").exists(),
+        "previous file backed up"
+    );
+
+    // a bad value is refused with reasons, and the file is left alone
+    cfg["display"]["servers_width"] = 99.into();
+    cfg["nonsense"] = 1.into();
+    let r = c
+        .post(format!("{base}/api/config"))
+        .json(&cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert!(
+        body["problems"][0].as_str().unwrap().contains("nonsense"),
+        "{body}"
+    );
+    cfg.as_object_mut().unwrap().remove("nonsense");
+    let r = c
+        .post(format!("{base}/api/config"))
+        .json(&cfg)
+        .send()
+        .await
+        .unwrap();
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert!(
+        body["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("servers_width"),
+        "{body}"
+    );
+    assert_eq!(Config::load(&path).unwrap().display.servers_width, 63);
+}
+
+#[tokio::test]
+async fn settings_need_the_token_and_demo_is_read_only() {
+    let path = temp_config("auth");
+    let hub = Hub::new(Config::load(&path).unwrap(), false);
+    let base = serve_with(hub, None, Some("t0k".into()), Some(path.clone())).await;
+    let cfg = serde_json::to_value(Config::default()).unwrap();
+    let c = reqwest::Client::new();
+    assert_eq!(
+        c.post(format!("{base}/api/config"))
+            .json(&cfg)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        c.post(format!("{base}/api/config"))
+            .bearer_auth("t0k")
+            .json(&cfg)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let demo = start(None).await;
+    let got: serde_json::Value = reqwest::get(format!("{demo}/api/config"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(got["writable"], false);
+    assert_eq!(
+        c.post(format!("{demo}/api/config"))
+            .json(&cfg)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let page = reqwest::get(format!("{demo}/settings"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("<title>walldeck settings</title>"));
 }
