@@ -74,6 +74,14 @@ code.snippet { display: block; font-size: 12px; color: var(--muted); background:
 .savebar .state { flex: 1 1 auto; color: var(--muted); }
 .savebar .state.dirty { color: var(--warn); }
 .empty { color: var(--muted); margin: 4px 0 10px; }
+.chat-log { max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.chat-msg { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 92%; }
+.chat-msg.user { align-self: flex-end; background: var(--field); }
+.chat-msg.assistant { align-self: flex-start; background: var(--bg); }
+.chat-tool { color: var(--muted); font-size: 12px; }
+.chat-actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.chat-status { color: var(--muted); font-size: 13px; }
+.chat-status.err { color: var(--down); }
 @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -88,6 +96,7 @@ code.snippet { display: block; font-size: 12px; color: var(--muted); background:
 <main>
   <div id="notices"></div>
   <div id="form"><p class="empty">Loading the current settings…</p></div>
+  <section class="card" id="chat-card" hidden></section>
 </main>
 <div class="savebar">
   <span class="state" id="save-state">No changes</span>
@@ -96,5 +105,7 @@ code.snippet { display: block; font-size: 12px; color: var(--muted); background:
 </div>
 <script src="/tv/settings-model.js"></script>
 <script src="/tv/settings.js"></script>
+<script src="/tv/chat-model.js"></script>
+<script src="/tv/chat.js"></script>
 </body>
 </html>

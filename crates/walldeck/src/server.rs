@@ -60,6 +60,16 @@ const EMBEDDED: &[(&str, &str, &str)] = &[
         include_str!("../web/admin.html"),
     ),
     (
+        "chat-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/chat-model.js"),
+    ),
+    (
+        "chat.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/chat.js"),
+    ),
+    (
         "settings.html",
         "text/html; charset=utf-8",
         include_str!("../web/settings.html"),
