@@ -75,8 +75,22 @@ fn garbage_and_huge_input_still_get_one_json_line() {
     }
 }
 
+/// As root the outpost ignores the env overrides and uses the real policy and
+/// ledger, so a fix request here would really run: tests that send one skip.
+fn running_as_root(test: &str) -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    if root {
+        eprintln!("{test}: skipped as root (it would run a real fix on this machine)");
+    }
+    root
+}
+
 #[test]
 fn broken_policy_refuses_fixes() {
+    if running_as_root("broken_policy_refuses_fixes") {
+        return;
+    }
     let dir = tmp("policy");
     std::fs::write(dir.join("outpost.toml"), "fixes = \"maybe\"\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_walldeck"))
