@@ -1,12 +1,39 @@
 # walldeck
 
-The homelab's wall TV: server health, errors from every machine, GitHub, sports and
-news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
-a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
+A wall TV for your homelab: server health, errors from every machine, GitHub CI and
+pull requests, your teams' games and tech news on one always-on screen. It runs on a
+Raspberry Pi behind the TV (or any Linux box), and everything is set up from a settings
+page in your browser.
 
-Status: every panel from the plan (servers, errors from every machine, sports, GitHub, news) plus phase 8's hardening (burn-in guard, nightly reload, dead-man ping, backups). Night dimming is set aside for now.
+![The wall in demo mode](docs/screenshot.png)
 
-## Try it on your own machine
+## Install
+
+On the Pi (Raspberry Pi OS 64-bit) or any Linux machine with systemd:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/install.sh | sudo sh -s -- --kiosk --receive-journals
+```
+
+That downloads the release for your machine (x86_64 or arm64, checksum-verified),
+starts walldeck as a service, and prints the address of the wall and of its settings
+page plus the token for saving settings. Then open the settings page and add your
+servers, teams, repos and feeds.
+
+- `--kiosk`: the TV boots straight into the wall (Raspberry Pi OS / Debian).
+- `--receive-journals`: other machines can send their errors here. The installer
+  prints the one line to run on each of them:
+  `curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/deploy/send-errors.sh | sudo sh -s -- <this machine>`
+- Leave both out for just the service (e.g. on a desk machine, add `--local-only`).
+- Run the same command again to upgrade; your settings, token and history stay.
+  `--uninstall` removes it (`--uninstall --purge` also the settings and history).
+- No release for your machine, or you want the latest code: clone the repo and
+  `sudo ./install.sh --from-source` (needs Rust from <https://rustup.rs>).
+
+Optional secrets go in `/etc/walldeck/env` (then `sudo systemctl restart walldeck`):
+`GITHUB_TOKEN` for private repos and pull requests, `PANDASCORE_TOKEN` for esports.
+
+## Try it on your own machine (development)
 
 Needs Rust (stable, 1.88+). No Pi or other servers required.
 
@@ -181,32 +208,28 @@ Hosts with `metrics = "ssh"` (the default) are measured with one `ssh` call that
 log in by key with no prompt: test with `ssh -o BatchMode=yes user@host true`.
 `metrics = "local"` measures the machine walldeck runs on.
 
-## Running on the Pi
+## What the installer sets up
 
-```sh
-cross build --release --target aarch64-unknown-linux-gnu -p walldeck   # or cargo build on the Pi
-sudo install -m 755 target/aarch64-unknown-linux-gnu/release/walldeck /usr/local/bin/
-sudo useradd --system --home /var/lib/walldeck walldeck
-sudo install -d -o walldeck -g walldeck -m 750 /etc/walldeck      # walldeck saves settings here
-sudo install -m 640 -o walldeck -g walldeck walldeck.example.toml /etc/walldeck/walldeck.toml   # set listen = "0.0.0.0:8080"
-sudo cp deploy/walldeck.service /etc/systemd/system/ && sudo systemctl enable --now walldeck
-```
+For reference, or to do it by hand:
 
-For SSH metrics, the `walldeck` user needs its own key in `/var/lib/walldeck/.ssh/`.
+| Where | What |
+| --- | --- |
+| `/usr/local/bin/walldeck` | the program |
+| `/etc/walldeck/walldeck.toml` | settings (the settings page writes this; `.bak` keeps the previous one) |
+| `/etc/walldeck/env` | secrets, mode 600: `WALLDECK_TOKEN`, optional `GITHUB_TOKEN`, `PANDASCORE_TOKEN` |
+| `/var/lib/walldeck/` | error history, team logos; home of the `walldeck` system user |
+| `/etc/systemd/system/walldeck.service` | the service (`deploy/walldeck.service`) |
+| `/usr/local/share/walldeck/` | example config and the `deploy/` scripts |
+| kiosk (`--kiosk`) | a `kiosk` user, `cage` + Chromium, `/usr/local/bin/walldeck-kiosk`, `/etc/pam.d/cage`, `walldeck-kiosk.service` |
+| journals (`--receive-journals`) | `systemd-journal-remote` over HTTP on port 19532 (`deploy/pi-journal-remote.sh`) |
 
-Then the kiosk, so the TV boots straight into the page (Chromium inside `cage`, untested
-on the Pi so far):
+For SSH stats from other servers, give the `walldeck` user a key
+(`sudo -u walldeck ssh-keygen`, then copy `/var/lib/walldeck/.ssh/id_ed25519.pub` to
+each server). The page reloads itself when walldeck restarts, so an upgrade needs no
+touch on the TV.
 
-```sh
-sudo apt install cage chromium fonts-noto-core
-sudo useradd --create-home --groups video,render,input kiosk
-sudo install -m 755 deploy/kiosk.sh /usr/local/bin/walldeck-kiosk
-sudo install -m 644 deploy/pam-cage /etc/pam.d/cage
-sudo cp deploy/walldeck-kiosk.service /etc/systemd/system/
-sudo systemctl set-default graphical.target && sudo systemctl enable --now walldeck-kiosk
-```
-
-The page reloads itself when walldeck restarts, so an upgrade needs no touch on the TV.
+Releases: pushing a tag like `v0.1.0` builds x86_64 and arm64 binaries in GitHub Actions
+(`.github/workflows/release.yml`) and publishes them where `install.sh` finds them.
 
 ## Code layout
 

@@ -681,6 +681,40 @@ impl Config {
     }
 }
 
+/// A first config for a fresh install: the example's panels, sports and news, with this
+/// machine as the only server, so the wall works before anything else is set up.
+pub fn starter(example: &Config, hostname: &str, listen: &str, receive_journals: bool) -> Config {
+    let mut c = example.clone();
+    c.server.listen = listen.to_string();
+    c.hosts = vec![Host {
+        name: hostname.to_string(),
+        address: Some("127.0.0.1".into()),
+        metrics: MetricsVia::Local,
+        ssh_user: None,
+        ssh_port: None,
+        ping: true,
+        tcp: Vec::new(),
+        http: Vec::new(),
+    }];
+    c.errors.journals = if receive_journals {
+        vec!["local".into(), "remote".into()]
+    } else {
+        vec!["local".into()]
+    };
+    c.errors.db = None;
+    c.checkins.clear();
+    c
+}
+
+/// This machine's short name, for the starter config.
+pub fn this_hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|h| h.trim().split('.').next().unwrap_or("").to_lowercase())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this-machine".into())
+}
+
 /// `--config`, then `$WALLDECK_CONFIG`, then `~/.config/walldeck/walldeck.toml`.
 pub fn resolve_path(cli: Option<&Path>, env: Option<&str>, config_dir: Option<PathBuf>) -> PathBuf {
     if let Some(p) = cli {
@@ -851,6 +885,27 @@ mod tests {
             "a bad config never touches the file"
         );
         assert!(before.starts_with("# walldeck config, saved by the settings page"));
+    }
+
+    #[test]
+    fn starter_config_is_this_machine_plus_the_examples() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../walldeck.example.toml");
+        let ex = Config::load(&example).unwrap();
+        let s = starter(&ex, "wallpi", "0.0.0.0:8080", true);
+        assert_eq!(s.hosts.len(), 1);
+        assert_eq!(
+            (s.hosts[0].name.as_str(), s.hosts[0].metrics),
+            ("wallpi", MetricsVia::Local)
+        );
+        assert_eq!(s.server.listen, "0.0.0.0:8080");
+        assert_eq!(s.errors.journals, vec!["local", "remote"]);
+        assert_eq!(
+            s.sports.teams, ex.sports.teams,
+            "keeps the example's teams and feeds"
+        );
+        assert!(!s.news.feeds.is_empty());
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
+        assert!(!this_hostname().is_empty());
     }
 
     #[test]

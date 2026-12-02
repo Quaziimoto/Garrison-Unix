@@ -37,10 +37,19 @@ enum Cmd {
     },
     /// Check the config file and list any mistakes.
     CheckConfig,
-    /// Write a commented example config.
+    /// Write a config: the commented example, or with --starter one for this machine.
     Init {
         #[arg(long)]
         force: bool,
+        /// This machine as the only server, plus the example's sports and news.
+        #[arg(long)]
+        starter: bool,
+        /// With --starter: the address to listen on.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: String,
+        /// With --starter: also read journals other machines send (on the Pi).
+        #[arg(long)]
+        receive_journals: bool,
     },
     /// List error groups: the ones on the wall, or with --all everything stored.
     Errors {
@@ -138,14 +147,31 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         },
-        Cmd::Init { force } => {
+        Cmd::Init {
+            force,
+            starter,
+            listen,
+            receive_journals,
+        } => {
             if path.exists() && !force {
                 anyhow::bail!("{} exists (use --force to overwrite)", path.display());
             }
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&path, EXAMPLE)?;
+            if starter {
+                let example = Config::parse(EXAMPLE, std::path::Path::new("walldeck.example.toml"))
+                    .map_err(anyhow::Error::from)?;
+                let cfg = config::starter(
+                    &example,
+                    &config::this_hostname(),
+                    &listen,
+                    receive_journals,
+                );
+                cfg.save(&path).map_err(anyhow::Error::from)?;
+            } else {
+                std::fs::write(&path, EXAMPLE)?;
+            }
             println!("wrote {}", path.display());
             Ok(())
         }
