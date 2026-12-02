@@ -324,20 +324,24 @@ setup_outpost() {
   fi
   # '*': no valid password, but not "locked" ('!'), which sshd without PAM refuses even for keys
   usermod -p '*' "$OUTPOST_USER"
-  group=$(id -gn "$OUTPOST_USER")
   if [ -L "$OUTPOST_HOME" ] || [ -L "$OUTPOST_HOME/.ssh" ]; then
     die "$OUTPOST_HOME or its .ssh is a symlink; not writing through it"
   fi
+  if [ -d "$OUTPOST_HOME/.ssh/authorized_keys" ]; then
+    die "$OUTPOST_HOME/.ssh/authorized_keys is a directory; remove it, then run again"
+  fi
+  # all root's: the outpost user (logged in as the caretaker key) can't change its own
+  # key or the ledger; sshd's StrictModes accepts root-owned files
   mkdir -p "$OUTPOST_HOME/.ssh"
-  chown "$OUTPOST_USER:$group" "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
-  chmod 700 "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
+  chown root:root "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
+  chmod 755 "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
 
   say "Letting the caretaker key run walldeck outpost (and nothing else)"
   keys=$(mktemp "$OUTPOST_HOME/.ssh/.authorized_keys.XXXXXX") || die "can't write in $OUTPOST_HOME/.ssh"
   TMP_FILES="$TMP_FILES $keys"
   printf '%s\n' "restrict,command=\"sudo -n /usr/local/bin/walldeck outpost\" $OUTPOST_KEY" > "$keys"
-  chmod 600 "$keys"
-  chown "$OUTPOST_USER:$group" "$keys"
+  chown root:root "$keys"
+  chmod 644 "$keys"
   mv -f "$keys" "$OUTPOST_HOME/.ssh/authorized_keys"
 
   # sudo reads every file in /etc/sudoers.d without a dot in its name: write a dotted
@@ -422,9 +426,19 @@ remove_outpost() {
   fi
   rm -rf "$OUTPOST_HOME"
   if [ "$PURGE" -eq 1 ]; then
-    rm -f "$OUTPOST_POLICY"
-    rmdir "$OUTPOST_ETC" 2>/dev/null || true
-    say "Removed $OUTPOST_POLICY too"
+    gone=""
+    if [ -e "$OUTPOST_POLICY" ] || [ -L "$OUTPOST_POLICY" ]; then
+      rm -f "$OUTPOST_POLICY"
+      gone="$OUTPOST_POLICY"
+    fi
+    if [ -d "$OUTPOST_ETC" ] && [ ! -L "$OUTPOST_ETC" ]; then
+      if rmdir "$OUTPOST_ETC" 2>/dev/null; then
+        gone="${gone:+$gone and }$OUTPOST_ETC"
+      else
+        warn "kept $OUTPOST_ETC: there are other files in it"
+      fi
+    fi
+    if [ -n "$gone" ]; then say "Removed $gone too"; fi
   elif [ -f "$OUTPOST_POLICY" ]; then
     say "Kept $OUTPOST_POLICY (run again with --outpost-remove --purge to remove it)"
   fi
