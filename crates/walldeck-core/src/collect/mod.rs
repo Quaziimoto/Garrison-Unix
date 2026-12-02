@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The background tasks that fill the `State`, one module per kind of source. Every
 //! collector is an `async fn follow_*(hub, item)` loop: fetch, then `hub.update`, then wait.
+mod deadman;
 pub mod github;
 mod journal;
-mod maintenance;
+pub mod maintenance;
 pub mod news;
 mod servers;
 mod sports;
@@ -76,6 +77,9 @@ pub fn start(hub: &Arc<Hub>) -> Collectors {
         }
         if !cfg.news.feeds.is_empty() {
             tasks.push(tokio::spawn(news::follow_news(hub.clone())));
+        }
+        if let Some(url) = cfg.deadman.url.clone() {
+            tasks.push(tokio::spawn(deadman::follow_deadman(hub.clone(), url)));
         }
     }
     tasks.push(tokio::spawn(maintenance::run(hub.clone())));

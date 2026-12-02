@@ -258,6 +258,14 @@ impl Store {
         )
     }
 
+    /// A consistent copy of the whole database at `dest` (which must not exist yet),
+    /// safe while walldeck keeps writing.
+    pub fn backup_to(&self, dest: &Path) -> rusqlite::Result<()> {
+        self.db
+            .execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
+        Ok(())
+    }
+
     pub fn meta(&self, k: &str) -> rusqlite::Result<Option<String>> {
         self.db
             .query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0))
@@ -443,6 +451,28 @@ mod tests {
         s.checkin("backup", 20, false).unwrap();
         assert_eq!(s.last_checkin("backup").unwrap(), Some((20, false)));
         assert_eq!(s.last_checkin("nope").unwrap(), None);
+    }
+
+    #[test]
+    fn backup_is_a_readable_copy() {
+        let dir = std::env::temp_dir().join(format!("walldeck-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::in_memory();
+        s.record(&ev("a", "x", 1)).unwrap();
+        s.backup_to(&dir.join("copy.db")).unwrap();
+        assert_eq!(
+            Store::open(&dir.join("copy.db"))
+                .unwrap()
+                .all(10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            s.backup_to(&dir.join("copy.db")).is_err(),
+            "never overwrites"
+        );
     }
 
     #[test]

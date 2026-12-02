@@ -47,6 +47,9 @@ function renderBar() {
   if (off) $("offline-head").textContent = `No data from walldeck since ${WD.fmtClock(lastEventMs / 1000 + skew)}`;
 
   $("title").textContent = state ? `${state.display.title} · walldeck ${state.version}` : "walldeck";
+  const chores = state ? WD.housekeeping(state) : null;
+  $("chores").hidden = !chores;
+  $("chores").textContent = chores || "";
   $("heartbeat").textContent = state ? `updated ${WD.fmtAgo(now() - state.generated_at)}` : "";
 
   const ce = $("config-error");
@@ -310,10 +313,11 @@ function applyDisplay() {
   const d = state ? state.display : null;
   WD.setClock(d ? d.clock : "12h");
   const s = d && d.scale ? d.scale : 1;
+  const [dx, dy] = WD.pixelShift(now(), !d || d.pixel_shift !== false);
   const screen = $("screen");
   screen.style.width = `${100 / s}vw`;
   screen.style.height = `${100 / s}vh`;
-  screen.style.transform = s === 1 ? "" : `scale(${s})`;
+  screen.style.transform = `translate(${dx}px, ${dy}px)${s === 1 ? "" : ` scale(${s})`}`;
   screen.style.transformOrigin = "top left";
 }
 
@@ -353,7 +357,10 @@ function showPageError(msg) {
   ce.textContent = `This page hit an error and may be out of date: ${msg}`;
 }
 
+const loadedAt = Date.now();
+
 function safeRender() {
+  if (WD.reloadDue(loadedAt, Date.now())) return location.reload();
   try {
     render();
   } catch (e) {

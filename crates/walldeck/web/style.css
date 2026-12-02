@@ -118,7 +118,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .tiles.tight .tile.down .t-reason { font-size: 26px; }
 .tiles.dense .tile.down .t-reason { font-size: 28px; }
 
-.foot { display: flex; justify-content: space-between; color: var(--faint); padding: 14px 0 18px; }
+.foot { display: flex; justify-content: space-between; gap: 24px; color: var(--faint); padding: 14px 0 18px; }
+.foot .chores { color: var(--warn); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* errors panel */
 .panel-head .aside.new { color: var(--warn); font-weight: 600; }

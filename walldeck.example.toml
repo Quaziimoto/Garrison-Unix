@@ -180,3 +180,15 @@ name = "CISA"
 url = "https://www.cisa.gov/cybersecurity-advisories/all.xml"
 topic = "security"
 include = ["Known Exploited", "Emergency Directive"]   # skip the many routine ICS advisories
+
+# Housekeeping. Problems with these show quietly in the wall's footer.
+[deadman]
+# An outside check walldeck pings while it runs (healthchecks.io, or an Uptime Kuma push
+# monitor on another machine), so you hear about it when the wall box itself dies.
+# url = "https://hc-ping.com/your-check-uuid"
+every_seconds = 60
+
+[backup]
+# Daily copy of walldeck.toml and the error history into dated folders.
+# dir = "/mnt/nas/walldeck-backups"
+keep = 7

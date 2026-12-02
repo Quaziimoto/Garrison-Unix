@@ -18,6 +18,8 @@ pub struct Hub {
     store: Mutex<Store>,
     /// Where team logos are cached; unset means no logos (the page shows initials).
     logo_dir: OnceLock<PathBuf>,
+    /// The walldeck.toml being run, for backups; unset in demo mode.
+    config_path: OnceLock<PathBuf>,
 }
 
 /// How many error groups the wall gets; the count says if there are more.
@@ -44,6 +46,7 @@ impl Hub {
             version,
             store: Mutex::new(store),
             logo_dir: OnceLock::new(),
+            config_path: OnceLock::new(),
         });
         hub.refresh_errors();
         hub
@@ -55,6 +58,14 @@ impl Hub {
 
     pub fn logo_dir(&self) -> Option<&PathBuf> {
         self.logo_dir.get()
+    }
+
+    pub fn set_config_path(&self, p: PathBuf) {
+        let _ = self.config_path.set(p);
+    }
+
+    pub fn config_path(&self) -> Option<&PathBuf> {
+        self.config_path.get()
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {

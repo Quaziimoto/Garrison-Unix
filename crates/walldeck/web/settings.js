@@ -107,7 +107,9 @@ function displaySection() {
           "Bigger for a far couch, smaller to fit more."),
         field("Servers panel width", slider(d.servers_width, { min: 40, max: 80, step: 1, fmt: (n) => `${n}%` }, (n) => (d.servers_width = n)),
           "When errors or sports sit beside it."),
-        field("Clock", clock)),
+        field("Clock", clock),
+        el("div", {}, checkbox("Shift the picture a few pixels every 10 minutes", d.pixel_shift !== false, (v) => (d.pixel_shift = v)),
+          el("span", { class: "hint", style: "font-size:12px;color:var(--muted)" }, "Keeps static edges from burning into the TV. Barely visible."))),
       el("h3", { style: "font-size:14px;margin:16px 0 6px" }, "Panels"),
       el("p", { class: "lead", style: "margin:0 0 6px;color:var(--muted)" },
         "Tick the ones to show. Servers sit on the left, errors and sports on the right, GitHub and news along the bottom."),
@@ -274,6 +276,20 @@ function newsSection() {
   ]);
 }
 
+function housekeepingSection() {
+  const dm = draft.deadman;
+  const b = draft.backup;
+  return section("Housekeeping", "Problems here show quietly in the wall's footer.", () => [
+    el("div", { class: "grid" },
+      field("Dead-man check address", text(dm.url, (v) => (dm.url = v.trim() || null), { placeholder: "https://hc-ping.com/…" }),
+        "walldeck pings this while it runs, so a service like healthchecks.io can tell you when the wall box dies. Empty turns it off.", true),
+      field("Ping every (seconds)", number(dm.every_seconds, (v) => (dm.every_seconds = v), { min: 30 })),
+      field("Back up to folder", text(b.dir, (v) => (b.dir = v.trim() || null), { placeholder: "/mnt/nas/walldeck" }),
+        "Daily copy of walldeck.toml and the error history. A mounted share keeps it off the Pi. Empty turns it off.", true),
+      field("Backups to keep", number(b.keep, (v) => (b.keep = v), { min: 1, max: 365 }))),
+  ]);
+}
+
 function advancedSection() {
   const i = draft.intervals;
   const t = draft.thresholds;
@@ -313,7 +329,7 @@ function notice(kind, title, items) {
 }
 
 function render() {
-  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), newsSection(), advancedSection());
+  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), newsSection(), housekeepingSection(), advancedSection());
   changed();
 }
 

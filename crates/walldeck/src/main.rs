@@ -182,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
                     .unwrap_or_else(|| "logos".into());
                 tracing::info!("team logos {}", logos.display());
                 hub.set_logo_dir(logos);
+                hub.set_config_path(path.clone());
                 hub
             };
             let config_path = scenario.is_none().then(|| path.clone());

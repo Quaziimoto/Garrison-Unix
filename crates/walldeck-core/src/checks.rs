@@ -101,7 +101,7 @@ fn io_message(e: &std::io::Error) -> String {
 }
 
 /// reqwest errors nest their cause; the innermost one is the readable part.
-fn short_error(e: &(dyn std::error::Error + 'static)) -> String {
+pub fn short_error(e: &(dyn std::error::Error + 'static)) -> String {
     let mut cur = e;
     while let Some(next) = cur.source() {
         cur = next;

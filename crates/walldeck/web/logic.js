@@ -461,6 +461,35 @@
     return { items, page, pages, total: all.length, note, broken };
   }
 
+  /**
+   * Burn-in guard: every 10 minutes the whole picture moves to the next of 8 points on a
+   * 4 px circle, so no edge sits on the same pixels for long. [dx, dy] in CSS px.
+   */
+  function pixelShift(now, enabled) {
+    if (!enabled) return [0, 0];
+    const step = Math.floor(now / 600) % 8;
+    const a = (step * Math.PI) / 4;
+    return [Math.round(4 * Math.cos(a)), Math.round(4 * Math.sin(a))];
+  }
+
+  /** The page reloads itself once a night, at 04:30 local, to clear any browser leaks. */
+  const RELOAD_AT = [4, 30];
+  function reloadDue(loadedAtMs, nowMs) {
+    const mark = new Date(nowMs);
+    mark.setHours(RELOAD_AT[0], RELOAD_AT[1], 0, 0);
+    return loadedAtMs < mark.getTime() && mark.getTime() <= nowMs;
+  }
+
+  /** Background chores that failed (dead-man ping, backup): one quiet line for the footer. */
+  function housekeeping(state) {
+    const out = [];
+    const d = state.sources.deadman;
+    if (d && d.last_error) out.push(`Dead-man check failing: ${d.last_error}`);
+    const b = state.sources.backup;
+    if (b && b.last_error) out.push(`Backup failed: ${b.last_error}`);
+    return out.length ? out.join(" · ") : null;
+  }
+
   /** SVG path for a sparkline in a w×h box, 0 to 100 %. */
   function sparkPath(values, w, h) {
     if (!values || values.length < 2) return "";
@@ -478,6 +507,7 @@
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
     gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
     fmtWhen, countdown, teamLine, featured, sportsModel, githubModel, newsModel,
+    pixelShift, reloadDue, housekeeping,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WD = api;

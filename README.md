@@ -4,7 +4,7 @@ The homelab's wall TV: server health, errors from every machine, GitHub, sports 
 news on one always-on screen. Runs on a Raspberry Pi behind the TV, and just as well on
 a desk machine for development. Plan: [docs/plans/2026-12-01-wall-tv-dashboard.md](docs/plans/2026-12-01-wall-tv-dashboard.md).
 
-Status: phase 7, every panel from the plan: servers, errors from every machine, sports, GitHub and news. Phase 8 (night mode, pixel shift, backups) is next.
+Status: every panel from the plan (servers, errors from every machine, sports, GitHub, news) plus phase 8's hardening (burn-in guard, nightly reload, dead-man ping, backups). Night dimming is set aside for now.
 
 ## Try it on your own machine
 
@@ -125,6 +125,19 @@ and Emergency Directives.
 `cargo test -p walldeck-core live_news -- --ignored --nocapture` fetches every feed in the
 example config.
 
+## Running unattended
+
+- **Burn-in guard**: the whole picture moves to the next point on a 4 px circle every 10
+  minutes (`display.pixel_shift`, on by default), and news pages turn every few seconds.
+- **Nightly reload**: the page reloads itself at 04:30 local to clear browser leaks, and
+  whenever walldeck restarts.
+- **Dead-man ping**: `[deadman] url` points at an outside check (healthchecks.io, an
+  Uptime Kuma push monitor). walldeck pings it every minute; when the wall box dies the
+  pings stop and that service tells you.
+- **Backups**: `[backup] dir` gets a dated folder each day with `walldeck.toml` and a
+  consistent copy of the error database; the newest `keep` (7) stay.
+- A failing ping or backup shows quietly in the footer, in amber.
+
 ## Layout
 
 Panels keep fixed places so the eye learns them: servers on the left, errors and sports
@@ -195,7 +208,7 @@ sudo systemctl set-default graphical.target && sudo systemctl enable --now walld
 
 The page reloads itself when walldeck restarts, so an upgrade needs no touch on the TV.
 
-## Layout
+## Code layout
 
 - `crates/walldeck-core`: config, checks, metrics, state, collectors. No HTTP or UI.
 - `crates/walldeck`: the binary, HTTP server and the page in `web/`.

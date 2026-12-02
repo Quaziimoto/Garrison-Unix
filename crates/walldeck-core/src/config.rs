@@ -20,6 +20,42 @@ pub struct Config {
     pub sports: Sports,
     pub github: Github,
     pub news: News,
+    pub deadman: Deadman,
+    pub backup: Backup,
+}
+
+/// An outside check (healthchecks.io, Uptime Kuma push monitor) that walldeck pings, so
+/// you hear about it somewhere else when the wall box itself dies.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Deadman {
+    pub url: Option<String>,
+    pub every_seconds: u64,
+}
+
+impl Default for Deadman {
+    fn default() -> Self {
+        Deadman {
+            url: None,
+            every_seconds: 60,
+        }
+    }
+}
+
+/// A daily copy of walldeck.toml and the error database.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Backup {
+    /// Where to put them, e.g. a mounted share. Unset turns backups off.
+    pub dir: Option<PathBuf>,
+    /// How many daily backups to keep.
+    pub keep: usize,
+}
+
+impl Default for Backup {
+    fn default() -> Self {
+        Backup { dir: None, keep: 7 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -236,6 +272,8 @@ pub struct Display {
     pub clock: ClockFormat,
     /// Share of the width the servers panel gets when other panels sit beside it, in %.
     pub servers_width: u8,
+    /// Move the picture a few pixels every 10 minutes so nothing burns into the panel.
+    pub pixel_shift: bool,
 }
 
 impl Default for Display {
@@ -246,6 +284,7 @@ impl Default for Display {
             scale: 1.0,
             clock: ClockFormat::H12,
             servers_width: 63,
+            pixel_shift: true,
         }
     }
 }
@@ -558,6 +597,17 @@ impl Config {
         if n.max_age_hours == 0 {
             out.push("news.max_age_hours must be at least 1".into());
         }
+        if let Some(u) = &self.deadman.url
+            && !(u.starts_with("http://") || u.starts_with("https://"))
+        {
+            out.push("deadman.url must start with http:// or https://".into());
+        }
+        if self.deadman.every_seconds < 30 {
+            out.push("deadman.every_seconds must be at least 30".into());
+        }
+        if self.backup.keep == 0 || self.backup.keep > 365 {
+            out.push("backup.keep must be between 1 and 365".into());
+        }
         if self.github.poll_seconds < 60 {
             out.push("github.poll_seconds must be at least 60".into());
         }
@@ -801,6 +851,22 @@ mod tests {
             "a bad config never touches the file"
         );
         assert!(before.starts_with("# walldeck config, saved by the settings page"));
+    }
+
+    #[test]
+    fn deadman_and_backup() {
+        let c = parse(
+            "[deadman]\nurl = \"https://hc-ping.com/abc\"\n[backup]\ndir = \"/mnt/nas/walldeck\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.deadman.every_seconds, 60);
+        assert_eq!(c.backup.keep, 7);
+        assert!(c.display.pixel_shift);
+        let e = parse("[deadman]\nurl = \"hc-ping.com\"\nevery_seconds = 5\n[backup]\nkeep = 0\n")
+            .unwrap_err();
+        assert!(e.message.contains("deadman.url"), "{}", e.message);
+        assert!(e.message.contains("every_seconds"));
+        assert!(e.message.contains("backup.keep"));
     }
 
     #[test]

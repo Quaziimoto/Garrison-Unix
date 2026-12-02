@@ -354,3 +354,29 @@ test("news: shared stories and failing feeds", () => {
   const empty = WD.newsModel({ sources: {} }, NOW, 4);
   assert.deepEqual([empty.items, empty.pages], [[], 1]);
 });
+
+// --- phase 8: burn-in, nightly reload, housekeeping --------------------------
+test("pixel shift walks a small circle, one step per 10 minutes", () => {
+  const base = Math.floor(NOW / 4800) * 4800; // start of an 8-step cycle
+  const pts = Array.from({ length: 8 }, (_, i) => WD.pixelShift(base + i * 600, true));
+  assert.deepEqual(pts[0], [4, 0]);
+  assert.deepEqual(pts[2], [0, 4]);
+  assert.equal(new Set(pts.map(String)).size, 8, "eight different spots");
+  assert.ok(pts.every(([x, y]) => Math.abs(x) <= 4 && Math.abs(y) <= 4));
+  assert.deepEqual(WD.pixelShift(base + 599, true), pts[0], "still within the 10 minutes");
+  assert.deepEqual(WD.pixelShift(base, false), [0, 0]);
+});
+
+test("reload once, just after 04:30 local", () => {
+  const at = (d, h, m) => new Date(2026, 11, d, h, m).getTime();
+  assert.equal(WD.reloadDue(at(1, 20, 0), at(2, 4, 29)), false);
+  assert.equal(WD.reloadDue(at(1, 20, 0), at(2, 4, 31)), true);
+  assert.equal(WD.reloadDue(at(2, 4, 31), at(2, 9, 0)), false, "loaded after today's reload time");
+  assert.equal(WD.reloadDue(at(2, 4, 31), at(3, 4, 30)), true, "next night");
+});
+
+test("housekeeping line only when something failed", () => {
+  assert.equal(WD.housekeeping({ sources: { deadman: { last_error: null }, backup: { last_error: null } } }), null);
+  assert.equal(WD.housekeeping({ sources: {} }), null);
+  assert.equal(WD.housekeeping({ sources: { backup: { last_error: "can't create /mnt/nas" } } }), "Backup failed: can't create /mnt/nas");
+});

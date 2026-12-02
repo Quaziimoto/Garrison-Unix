@@ -369,6 +369,32 @@ impl State {
             );
         }
         self.news.rotate_seconds = cfg.news.rotate_seconds;
+        // housekeeping shows in the footer only when it fails
+        let mut housekeeping = |key: &str, on: bool, every: u64| {
+            if on {
+                let s = old_sources
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| SourceHealth::new(every));
+                self.sources.insert(
+                    key.into(),
+                    SourceHealth {
+                        interval_secs: every,
+                        ..s
+                    },
+                );
+            }
+        };
+        housekeeping(
+            "deadman",
+            cfg.deadman.url.is_some(),
+            cfg.deadman.every_seconds,
+        );
+        housekeeping(
+            "backup",
+            cfg.backup.dir.is_some(),
+            crate::collect::maintenance::BACKUP_EVERY_SECS,
+        );
         let old_sports = std::mem::take(&mut self.sports);
         self.sports = cfg
             .sports
