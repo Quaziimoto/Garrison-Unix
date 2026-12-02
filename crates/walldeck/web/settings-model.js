@@ -98,6 +98,8 @@
     if (user) out.ssh_user = user;
     const port = optional(h.ssh_port);
     if (port) out.ssh_port = Number(port);
+    // not edited on this page, but must survive a save
+    if (h.outpost) out.outpost = true;
     return out;
   }
 

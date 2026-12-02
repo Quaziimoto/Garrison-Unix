@@ -38,6 +38,15 @@ test("cleanHost: empty optional fields are left out so defaults apply", () => {
     { name: "pi", metrics: "local", ping: false, tcp: [], http: [], address: "192.168.1.5", ssh_user: "you", ssh_port: 2222 });
 });
 
+test("cleanHost keeps outpost only when it is on", () => {
+  const on = SM.cleanHost({ name: "rhel", metrics: "ssh", ping: true, tcp: [22], http: [], outpost: true });
+  assert.equal(on.outpost, true);
+  const off = SM.cleanHost({ name: "nas", metrics: "ssh", ping: true, tcp: [22], http: [] });
+  assert.equal("outpost" in off, false);
+  const offExplicit = SM.cleanHost({ name: "nas", metrics: "ssh", ping: true, tcp: [22], http: [], outpost: false });
+  assert.equal("outpost" in offExplicit, false);
+});
+
 test("newHost picks a free name", () => {
   assert.equal(SM.newHost([{ name: "server-2" }]).name, "server-3");
   assert.equal(SM.newHost([]).name, "server-1");
