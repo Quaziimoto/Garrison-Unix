@@ -13,7 +13,8 @@ use crate::caretaker::model::{Message, Model, ModelError, ToolCall, Turn};
 use crate::caretaker::toolbox::{ToolOutcome, Toolbox};
 use crate::config::Caretaker;
 
-/// Added before the last turn once the model has used all its tool calls.
+/// Added before the last turn once the model has used all its tool calls. Sent as a
+/// user message: Qwen's chat templates refuse a system message after the first.
 pub const FINAL_NOTE: &str = "You have used all your tool calls. Answer now with what you found, and say what you could not check.";
 
 /// Sent when the deadline passes during a tool call.
@@ -92,7 +93,7 @@ async fn chat(
     loop {
         let last = steps >= limits.max_steps;
         if last {
-            messages.push(Message::system(FINAL_NOTE));
+            messages.push(Message::user(FINAL_NOTE));
         }
         let offered = if last { &[][..] } else { tool_schemas };
         let turn = match model_turn(
@@ -177,14 +178,14 @@ async fn model_turn(
         tokio::select! {
             r = &mut turn => break r,
             Some(piece) = rx.recv() => {
-                *said = true;
+                *said |= !piece.trim().is_empty();
                 send(events, ChatEvent::Text(piece)).await?;
             }
             _ = events.closed() => return Err(Gone),
         }
     };
     while let Ok(piece) = rx.try_recv() {
-        *said = true;
+        *said |= !piece.trim().is_empty();
         send(events, ChatEvent::Text(piece)).await?;
     }
     Ok(result)
@@ -382,7 +383,7 @@ mod tests {
         let calls = model.calls();
         let (msgs, tools) = calls.last().unwrap();
         assert!(tools.is_empty());
-        assert!(msgs.contains(&Message::system(FINAL_NOTE)));
+        assert_eq!(msgs.last(), Some(&Message::user(FINAL_NOTE)));
         assert_eq!(
             FINAL_NOTE,
             "You have used all your tool calls. Answer now with what you found, and say what you could not check."
@@ -478,6 +479,12 @@ mod tests {
         // an empty answer with no tools at all gets it too
         let model = FakeModel::scripted(vec![Ok(answer(""))]);
         assert_eq!(run(&model, 8).await, vec![text(NO_ANSWER), ChatEvent::Done]);
+        // whitespace is not an answer
+        let model = FakeModel::scripted(vec![Ok(answer("  \n"))]);
+        assert_eq!(
+            run(&model, 8).await,
+            vec![text("  \n"), text(NO_ANSWER), ChatEvent::Done]
+        );
     }
 
     struct SlowTools;
