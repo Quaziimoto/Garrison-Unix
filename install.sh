@@ -376,9 +376,12 @@ setup_outpost() {
 # Every field is optional; the value shown is the default. Lists hold unit names
 # ("nginx" means nginx.service); a trailing * matches by prefix.
 #
-# The built-in deny list always applies and nothing here can lift it: sshd, ssh,
-# NetworkManager, systemd-*, dbus*, walldeck*, getty@*, serial-getty@*,
-# display-manager, gdm, sddm and lightdm are never restarted or started.
+# The built-in deny list always applies and nothing here can lift it. Never restarted
+# or started (a trailing * matches by prefix; aliases are resolved and checked too):
+#   sshd.service, ssh.service, networking.service, NetworkManager*, dhcpcd*,
+#   wpa_supplicant*, iwd.service, connman*, systemd-*, dbus*, walldeck*, getty@*,
+#   serial-getty@*, autovt@*, user@*, display-manager.service, gdm.service,
+#   gdm3.service, sddm.service, lightdm.service
 
 # Allow fixes at all (restart_unit, vacuum_journal, clean_package_cache, start_job).
 # false: the caretaker can only look.

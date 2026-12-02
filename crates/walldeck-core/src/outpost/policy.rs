@@ -8,17 +8,27 @@ use serde::Deserialize;
 use super::protocol::{Refusal, unit_name};
 
 /// Units no policy can make restartable or startable.
+/// The outpost checks the requested name, the unit's resolved `Id` and every one
+/// of its `Names`, so an alias (`autovt@tty2` for `getty@tty2.service`) is caught too.
 pub const BUILTIN_DENY: &[&str] = &[
     "sshd.service",
     "ssh.service",
-    "NetworkManager.service",
+    "networking.service",
+    "NetworkManager*",
+    "dhcpcd*",
+    "wpa_supplicant*",
+    "iwd.service",
+    "connman*",
     "systemd-*",
     "dbus*",
     "walldeck*",
     "getty@*",
     "serial-getty@*",
+    "autovt@*",
+    "user@*",
     "display-manager.service",
     "gdm.service",
+    "gdm3.service",
     "sddm.service",
     "lightdm.service",
 ];
@@ -230,6 +240,19 @@ mod tests {
             p.may_restart("getty@tty1.service", true),
             Err(Refusal::Denied(_))
         ));
+        for unit in [
+            "networking.service",
+            "NetworkManager-wait-online.service",
+            "dhcpcd.service",
+            "wpa_supplicant@wlan0.service",
+            "iwd.service",
+            "connman.service",
+            "user@1000.service",
+            "autovt@tty2.service",
+            "gdm3.service",
+        ] {
+            assert!(p.denied(unit), "{unit}");
+        }
     }
 
     #[test]

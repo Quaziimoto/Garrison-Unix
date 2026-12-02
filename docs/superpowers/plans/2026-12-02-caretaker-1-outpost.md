@@ -17,7 +17,7 @@
 - Config structs use `#[serde(deny_unknown_fields)]` like the rest of `config.rs`; mistakes serde can't catch go in `Config::problems()`.
 - The outpost never runs a shell command built from request data. Programs are fixed; request data reaches them only as single validated argv entries.
 - Unit names match `^[A-Za-z0-9@._:-]+$`, do not start with `-`, are at most 128 bytes; a name with no `.` gets `.service` appended.
-- Built-in deny list, which local policy cannot lift: `sshd.service`, `ssh.service`, `NetworkManager.service`, `systemd-*`, `dbus*`, `walldeck*`, `getty@*`, `serial-getty@*`, `display-manager.service`, `gdm.service`, `sddm.service`, `lightdm.service`.
+- Built-in deny list, which local policy cannot lift: `sshd.service`, `ssh.service`, `networking.service`, `NetworkManager*`, `dhcpcd*`, `wpa_supplicant*`, `iwd.service`, `connman*`, `systemd-*`, `dbus*`, `walldeck*`, `getty@*`, `serial-getty@*`, `autovt@*`, `user@*`, `display-manager.service`, `gdm.service`, `gdm3.service`, `sddm.service`, `lightdm.service`. `restart_unit` and `start_job` resolve the name with `systemctl show -p Id -p Names --value -- <unit>` and check the requested name, the `Id` and every name in `Names` against it; they act on the `Id`.
 - Rate limits (outpost side): same unit restarted at most 2 times per 3600 s; `vacuum_journal` and `clean_package_cache` each at most once per 21600 s; same unit started by `start_job` at most 2 times per 3600 s.
 - `logs` returns at most 100 lines; `disk_usage` at most 15 entries; `top_processes` 10 per list.
 - Journal vacuum floor default `500M`.

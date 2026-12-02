@@ -223,9 +223,13 @@ configured, it may restart a failed unit, vacuum the journal down to 500M and cl
 package cache. It starts a job only when that unit is listed in `start_allow`, and
 restarts a still-running unit only when it is listed in `restart_allow`. Set
 `fixes = false` in that file to only let it look. It cannot open a shell, run any
-other command, forward ports, or change files other than through those fixes. Some units (sshd, networking,
-dbus, systemd, walldeck, logins and display managers) are never touched, whatever the
-policy says. Every request is logged to the machine's journal (`journalctl -t walldeck-outpost`).
+other command, forward ports, or change files other than through those fixes. Some units
+are never restarted or started, whatever the policy says: `sshd.service`, `ssh.service`,
+`networking.service`, `NetworkManager*`, `dhcpcd*`, `wpa_supplicant*`, `iwd.service`,
+`connman*`, `systemd-*`, `dbus*`, `walldeck*`, `getty@*`, `serial-getty@*`, `autovt@*`,
+`user@*`, `display-manager.service`, `gdm.service`, `gdm3.service`, `sddm.service` and
+`lightdm.service` (a trailing `*` matches by prefix). The outpost asks systemd what a
+name really is first, so an alias of one of these is refused too. Every request is logged to the machine's journal (`journalctl -t walldeck-outpost`).
 It is a separate key from the one used for SSH stats.
 
 1. On the Pi, make the caretaker key once (later the installer will do this):

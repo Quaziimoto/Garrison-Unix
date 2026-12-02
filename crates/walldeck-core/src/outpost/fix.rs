@@ -4,6 +4,8 @@
 //! Every fix passes the local policy, then the rate-limit ledger, before the
 //! program that changes the machine runs. Programs and their argv are fixed;
 //! request data reaches them only as one already validated unit name.
+//! `restart_unit` and `start_job` first resolve that name with systemd and act on
+//! the unit's `Id`, so an alias cannot get past the deny list or the rate limit.
 //! `done` is true only when that program ran, finished in time and exited 0.
 use std::io;
 use std::path::Path;
@@ -157,13 +159,13 @@ fn unit_args(head: &[&str], unit: &str) -> Vec<String> {
     a
 }
 
-async fn restart_unit(
-    unit: &str,
-    policy: &Policy,
-    ledger: &Path,
-    exec: &impl Exec,
-    now: u64,
-) -> Result<Value, Refusal> {
+/// The unit systemd means by a requested name: its `Id`, after every deny check.
+///
+/// In order: fixes off, then the requested name on the deny list (both before
+/// anything runs), then `systemctl show -p Id -p Names --value -- <unit>`, then
+/// the deny list against the `Id` and each of the `Names`. A probe that fails,
+/// times out or gives no usable `Id` is a denial: the safe side.
+async fn resolve_unit(unit: &str, policy: &Policy, exec: &impl Exec) -> Result<String, Refusal> {
     if !policy.fixes {
         return Err(Refusal::FixesOff);
     }
@@ -172,25 +174,65 @@ async fn restart_unit(
             "{unit} is on the deny list for this machine"
         )));
     }
+    let unresolved = |why: String| {
+        Refusal::Denied(format!(
+            "the unit name {unit} could not be resolved ({why})"
+        ))
+    };
+    let probe = unit_args(&["show", "-p", "Id", "-p", "Names", "--value", "--"], unit);
+    let out = match exec.run("systemctl", &probe, PROBE).await {
+        Err(e) => return Err(unresolved(e.to_string())),
+        Ok(o) if o.timed_out => return Err(unresolved("systemctl timed out".into())),
+        Ok(o) if o.code != 0 => return Err(unresolved(format!("systemctl exited {}", o.code))),
+        Ok(o) => o,
+    };
+    // systemd prints the values in its own order: Id, then the space-separated Names.
+    let mut lines = out.stdout.lines();
+    let id = lines.next().unwrap_or_default().trim();
+    if id.is_empty() {
+        return Err(unresolved("no Id".into()));
+    }
+    // The Id goes into argv, so it must be one plain unit name, as a request's is.
+    let id = match unit_name(id) {
+        Ok(n) if n == id => n,
+        _ => return Err(unresolved(format!("unexpected Id {id:?}"))),
+    };
+    let names: Vec<&str> = lines.flat_map(str::split_whitespace).collect();
+    if let Some(hit) = std::iter::once(id.as_str())
+        .chain(names)
+        .find(|n| policy.denied(n))
+    {
+        return Err(Refusal::Denied(format!(
+            "{unit} is {hit}, which is on the deny list for this machine"
+        )));
+    }
+    Ok(id)
+}
+
+async fn restart_unit(
+    unit: &str,
+    policy: &Policy,
+    ledger: &Path,
+    exec: &impl Exec,
+    now: u64,
+) -> Result<Value, Refusal> {
+    let id = resolve_unit(unit, policy, exec).await?;
     // Exit 0 means failed. Anything else, including a probe that could not
     // run, counts as "not failed", which needs restart_allow: the safe side.
     let failed = matches!(
-        exec.run("systemctl", &unit_args(&["is-failed", "--quiet"], unit), PROBE).await,
+        exec.run("systemctl", &unit_args(&["is-failed", "--quiet"], &id), PROBE).await,
         Ok(o) if o.code == 0 && !o.timed_out
     );
-    policy.may_restart(unit, failed)?;
-    take(
-        &Request::RestartUnit {
-            unit: unit.to_string(),
-        },
-        ledger,
-        now,
-    )?;
-    let ran = run_fix_program(exec, "systemctl", &unit_args(&["restart"], unit), RESTART).await;
+    // restart_allow may name the unit as asked or by its Id
+    policy
+        .may_restart(unit, failed)
+        .or_else(|e| policy.may_restart(&id, failed).map_err(|_| e))?;
+    take(&Request::RestartUnit { unit: id.clone() }, ledger, now)?;
+    let ran = run_fix_program(exec, "systemctl", &unit_args(&["restart"], &id), RESTART).await;
     let mut m = ran.report("systemctl");
     m.insert("was_failed".into(), failed.into());
     let active_after = match exec
-        .run("systemctl", &unit_args(&["is-active"], unit), PROBE)
+        .run("systemctl", &unit_args(&["is-active"], &id), PROBE)
         .await
     {
         Ok(o) if !o.timed_out && !o.stdout.trim().is_empty() => Some(o.stdout.trim().to_string()),
@@ -298,18 +340,16 @@ async fn start_job(
     exec: &impl Exec,
     now: u64,
 ) -> Result<Value, Refusal> {
-    policy.may_start(unit)?;
-    take(
-        &Request::StartJob {
-            unit: unit.to_string(),
-        },
-        ledger,
-        now,
-    )?;
+    let id = resolve_unit(unit, policy, exec).await?;
+    // start_allow may name the unit as asked or by its Id
+    policy
+        .may_start(unit)
+        .or_else(|e| policy.may_start(&id).map_err(|_| e))?;
+    take(&Request::StartJob { unit: id.clone() }, ledger, now)?;
     let ran = run_fix_program(
         exec,
         "systemctl",
-        &unit_args(&["start", "--no-block"], unit),
+        &unit_args(&["start", "--no-block"], &id),
         START,
     )
     .await;
@@ -346,6 +386,17 @@ mod tests {
             .collect()
     }
 
+    const SHOW: &str = "systemctl show -p Id -p Names --value --";
+
+    /// Script the unit-name probe: systemd answers `id`, then `names`.
+    fn resolves(fake: FakeExec, id: &str, names: &str) -> FakeExec {
+        fake.on(
+            "systemctl",
+            &["show", "-p", "Id"],
+            Output::ok(0, &format!("{id}\n{names}\n")),
+        )
+    }
+
     fn ran(fake: &FakeExec, program: &str, first_arg: &str) -> usize {
         fake.calls()
             .iter()
@@ -359,6 +410,7 @@ mod tests {
             .on("systemctl", &["is-failed"], Output::ok(0, ""))
             .on("systemctl", &["restart"], Output::ok(0, ""))
             .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let fake = resolves(fake, "x.service", "x.service");
         let p = ledger("restart-ok");
         let v = run_fix(&restart("x.service"), &Policy::default(), &p, &fake, NOW)
             .await
@@ -368,6 +420,7 @@ mod tests {
         assert_eq!(
             argv(&fake),
             [
+                &format!("{SHOW} x.service"),
                 "systemctl is-failed --quiet x.service",
                 "systemctl restart x.service",
                 "systemctl is-active x.service",
@@ -382,6 +435,7 @@ mod tests {
             .on("systemctl", &["is-failed"], Output::ok(0, ""))
             .on("systemctl", &["restart"], Output::ok(0, ""))
             .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let fake = resolves(fake, "x.service", "x.service");
         let p = ledger("restart-denied");
         let pol = Policy::default();
         let r = run_fix(&restart("x.service"), &pol, &p, &fake, NOW).await;
@@ -415,11 +469,175 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alias_of_a_denied_unit_is_denied() {
+        // on the deny list by its own name: nothing runs, not even the probe
+        let fake = FakeExec::new().on("systemctl", &[], Output::ok(0, "")).on(
+            "systemctl",
+            &["show", "-p", "Id"],
+            Output::ok(
+                0,
+                "getty@tty2.service\ngetty@tty2.service autovt@tty2.service\n",
+            ),
+        );
+        let p = ledger("alias-autovt");
+        let r = run_fix(&restart("autovt@tty2"), &Policy::default(), &p, &fake, NOW).await;
+        assert!(matches!(r, Err(Refusal::Denied(_))), "{r:?}");
+        assert!(fake.calls().is_empty());
+        // an alias the list does not name, for a unit it does: denied after the probe
+        for (asked, id, names) in [
+            (
+                "network-manager",
+                "NetworkManager.service",
+                "NetworkManager.service network-manager.service",
+            ),
+            ("console", "getty@tty2.service", "getty@tty2.service"),
+            // only one of the other Names is denied
+            ("odd", "odd.service", "odd.service sshd.service"),
+        ] {
+            let fake = resolves(
+                FakeExec::new().on("systemctl", &[], Output::ok(0, "")),
+                id,
+                names,
+            );
+            let pol = Policy {
+                restart_allow: vec![format!("{asked}.service")],
+                start_allow: vec![format!("{asked}.service")],
+                ..Policy::default()
+            };
+            for req in [restart(asked), Request::StartJob { unit: asked.into() }] {
+                let r = run_fix(&req, &pol, &p, &fake, NOW).await;
+                assert!(
+                    matches!(&r, Err(Refusal::Denied(m)) if m.contains("deny list")),
+                    "{asked}: {r:?}"
+                );
+            }
+            assert_eq!(
+                argv(&fake),
+                [
+                    format!("{SHOW} {asked}.service"),
+                    format!("{SHOW} {asked}.service")
+                ],
+                "only the probe ran"
+            );
+        }
+        assert!(!p.exists(), "nothing recorded");
+    }
+
+    #[tokio::test]
+    async fn unresolvable_unit_is_denied() {
+        let slow = Output {
+            code: -1,
+            timed_out: true,
+            ..Output::default()
+        };
+        for (tag, reply) in [
+            ("exit 1", Some(Output::ok(1, "x.service\nx.service\n"))),
+            ("timed out", Some(slow)),
+            ("no Id", Some(Output::ok(0, "\n\n"))),
+            ("odd Id", Some(Output::ok(0, "x.service y.service\n"))),
+            ("not installed", None),
+        ] {
+            let mut fake = FakeExec::new()
+                .on("systemctl", &["is-failed"], Output::ok(0, ""))
+                .on("systemctl", &["restart"], Output::ok(0, ""))
+                .on("systemctl", &["start"], Output::ok(0, ""));
+            if let Some(reply) = reply {
+                fake = fake.on("systemctl", &["show", "-p", "Id"], reply);
+            }
+            let pol = Policy {
+                start_allow: vec!["x.service".into()],
+                ..Policy::default()
+            };
+            let p = ledger("unresolved");
+            for req in [
+                restart("x.service"),
+                Request::StartJob {
+                    unit: "x.service".into(),
+                },
+            ] {
+                let r = run_fix(&req, &pol, &p, &fake, NOW).await;
+                assert!(
+                    matches!(&r, Err(Refusal::Denied(m)) if m.contains("could not be resolved")),
+                    "{tag}: {r:?}"
+                );
+            }
+            assert_eq!(fake.calls().len(), 2, "{tag}: only the probe ran");
+            assert!(!p.exists(), "{tag}: nothing recorded");
+        }
+    }
+
+    #[tokio::test]
+    async fn two_names_for_one_unit_share_a_rate_limit() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on("systemctl", &["restart"], Output::ok(0, ""))
+            .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let both = "nginx.service web.service";
+        let fake = resolves(fake, "nginx.service", both);
+        let fake = resolves(fake, "nginx.service", both);
+        let fake = resolves(fake, "nginx.service", both);
+        let pol = Policy::default();
+        let p = ledger("alias-limit");
+        for (t, asked) in [(NOW, "nginx"), (NOW + 1, "web")] {
+            let v = run_fix(&restart(asked), &pol, &p, &fake, t).await.unwrap();
+            assert_eq!(v["done"], true, "{asked}");
+        }
+        let r = run_fix(&restart("web"), &pol, &p, &fake, NOW + 2).await;
+        assert!(matches!(r, Err(Refusal::RateLimited { .. })), "{r:?}");
+        assert_eq!(ran(&fake, "systemctl", "restart"), 2);
+        // every command acted on the Id, never on the alias
+        assert!(
+            argv(&fake)
+                .iter()
+                .filter(|c| !c.starts_with(SHOW))
+                .all(|c| c.ends_with(" nginx.service")),
+            "{:?}",
+            argv(&fake)
+        );
+    }
+
+    #[tokio::test]
+    async fn allow_lists_match_the_name_asked_or_the_id() {
+        let fake = FakeExec::new().on("systemctl", &["start"], Output::ok(0, ""));
+        let fake = resolves(fake, "backup.service", "backup.service nightly.service");
+        let fake = resolves(fake, "backup.service", "backup.service nightly.service");
+        let p = ledger("alias-allow");
+        // listed by the Id, asked by the alias
+        let pol = Policy {
+            start_allow: vec!["backup.service".into()],
+            ..Policy::default()
+        };
+        let req = Request::StartJob {
+            unit: "nightly".into(),
+        };
+        let v = run_fix(&req, &pol, &p, &fake, NOW).await.unwrap();
+        assert_eq!(v["started"], true);
+        // listed by the alias, asked by the alias: still starts the Id
+        let pol = Policy {
+            start_allow: vec!["nightly.service".into()],
+            ..Policy::default()
+        };
+        let v = run_fix(&req, &pol, &p, &fake, NOW + 1).await.unwrap();
+        assert_eq!(v["started"], true);
+        assert_eq!(
+            argv(&fake)
+                .into_iter()
+                .filter(|c| !c.starts_with(SHOW))
+                .collect::<Vec<_>>(),
+            [
+                "systemctl start --no-block backup.service",
+                "systemctl start --no-block backup.service",
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn third_restart_in_an_hour_is_refused() {
         let fake = FakeExec::new()
             .on("systemctl", &["is-failed"], Output::ok(0, ""))
             .on("systemctl", &["restart"], Output::ok(0, ""))
             .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let fake = resolves(fake, "x.service", "x.service");
         let p = ledger("restart-limit");
         let pol = Policy::default();
         for t in [NOW, NOW + 10] {
@@ -448,6 +666,7 @@ mod tests {
                 },
             )
             .on("systemctl", &["is-active"], Output::ok(3, "failed\n"));
+        let fake = resolves(fake, "x.service", "x.service");
         let p = ledger("restart-fails");
         let pol = Policy::default();
         let v = run_fix(&restart("x.service"), &pol, &p, &fake, NOW)
@@ -535,6 +754,8 @@ mod tests {
     #[tokio::test]
     async fn start_job_runs_no_block() {
         let fake = FakeExec::new().on("systemctl", &["start"], Output::ok(0, ""));
+        let fake = resolves(fake, "backup.service", "backup.service");
+        let fake = resolves(fake, "other.service", "other.service");
         let pol = Policy {
             start_allow: vec!["backup.service".into()],
             ..Policy::default()
@@ -546,13 +767,20 @@ mod tests {
         let v = run_fix(&req, &pol, &p, &fake, NOW).await.unwrap();
         assert_eq!(v["done"], true);
         assert_eq!(v["started"], true);
-        assert_eq!(argv(&fake), ["systemctl start --no-block backup.service"]);
+        assert_eq!(
+            argv(&fake),
+            [
+                &format!("{SHOW} backup.service"),
+                "systemctl start --no-block backup.service",
+            ]
+        );
         let other = Request::StartJob {
             unit: "other.service".into(),
         };
         let r = run_fix(&other, &pol, &p, &fake, NOW).await;
         assert!(matches!(r, Err(Refusal::Denied(_))), "{r:?}");
-        assert_eq!(fake.calls().len(), 1);
+        assert_eq!(ran(&fake, "systemctl", "start"), 1);
+        assert_eq!(fake.calls().len(), 3, "{:?}", argv(&fake));
     }
 
     #[tokio::test]
@@ -702,6 +930,7 @@ mod tests {
             .on("systemctl", &["is-failed"], Output::ok(0, ""))
             .on("systemctl", &["restart"], Output::ok(0, ""))
             .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let fake = resolves(fake, "x.service", "x.service");
         let pol = Loaded::Ok(Policy::default());
         let p = ledger("handle");
         let r = handle(
