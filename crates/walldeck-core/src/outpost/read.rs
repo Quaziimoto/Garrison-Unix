@@ -103,15 +103,21 @@ async fn overview(exec: &impl Exec) -> Result<Value, String> {
         ]),
         SHORT,
     )
-    .await?;
-    let failed_units: Vec<&str> = if failed.code == 0 {
-        failed
-            .stdout
-            .lines()
-            .filter_map(|l| l.split_whitespace().next())
-            .collect()
-    } else {
-        Vec::new()
+    .await;
+    // A check that did not run must not look like "nothing failed".
+    let (failed_units, failed_units_error): (Option<Vec<&str>>, Option<String>) = match &failed {
+        Ok(o) if o.timed_out => (None, Some("systemctl timed out".to_string())),
+        Ok(o) if o.code != 0 => (None, Some(format!("systemctl failed (exit {})", o.code))),
+        Ok(o) => (
+            Some(
+                o.stdout
+                    .lines()
+                    .filter_map(|l| l.split_whitespace().next())
+                    .collect(),
+            ),
+            None,
+        ),
+        Err(e) => (None, Some(e.clone())),
     };
     let disks: Vec<Value> = snap
         .disks
@@ -130,6 +136,7 @@ async fn overview(exec: &impl Exec) -> Result<Value, String> {
         "swap_free_kb": snap.swap_free_kb,
         "disks": disks,
         "failed_units": failed_units,
+        "failed_units_error": failed_units_error,
     }))
 }
 
@@ -278,24 +285,43 @@ fn parse_journal_usage(text: &str) -> Option<u64> {
 }
 
 async fn cleanup_estimate(exec: &impl Exec) -> Result<Value, String> {
+    cleanup_estimate_in(exec, &PACKAGE_CACHES, |d| {
+        std::fs::metadata(d).is_ok_and(|m| m.is_dir())
+    })
+    .await
+}
+
+/// `cleanup_estimate` with the candidate cache dirs and the existence check
+/// passed in, so tests do not depend on the host.
+async fn cleanup_estimate_in(
+    exec: &impl Exec,
+    dirs: &[&str],
+    exists: impl Fn(&str) -> bool,
+) -> Result<Value, String> {
     let out = run_ok(exec, "journalctl", &args(&["--disk-usage"]), SHORT).await?;
     let journal_bytes = parse_journal_usage(&out.stdout)
         .ok_or_else(|| "could not read the journal size".to_string())?;
-    let mut cache: (Option<u64>, Option<&str>) = (None, None);
-    for dir in PACKAGE_CACHES {
-        let out = run(exec, "du", &args(&["-s", "-B1", "--", dir]), SHORT).await?;
-        if out.code == 0
-            && !out.timed_out
-            && let Some((_, bytes)) = parse_du(&out.stdout).first()
-        {
-            cache = (Some(*bytes), Some(dir));
-            break;
+    let mut bytes: Option<u64> = None;
+    let mut dir: Option<&str> = None;
+    let mut error: Option<String> = None;
+    // Only a missing directory is skipped; a present one that cannot be
+    // measured is reported.
+    if let Some(d) = dirs.iter().copied().find(|d| exists(d)) {
+        dir = Some(d);
+        match run(exec, "du", &args(&["-s", "-B1", "--", d]), LONG).await {
+            Err(e) => error = Some(e),
+            Ok(o) if o.timed_out => error = Some("du timed out".to_string()),
+            Ok(o) => match parse_du(&o.stdout).first() {
+                Some((_, n)) => bytes = Some(*n),
+                None => error = Some(format!("du failed (exit {})", o.code)),
+            },
         }
     }
     Ok(json!({
         "journal_bytes": journal_bytes,
-        "package_cache_bytes": cache.0,
-        "package_cache_dir": cache.1,
+        "package_cache_bytes": bytes,
+        "package_cache_dir": dir,
+        "package_cache_error": error,
     }))
 }
 
@@ -476,9 +502,64 @@ mod tests {
         let v = run_read(&Request::TopProcesses, &fake).await.unwrap();
         assert_eq!(v["by_cpu"][1]["comm"], "my prog");
         assert_eq!(v["by_cpu"][1]["rss_kb"], 5000);
-        let v = run_read(&Request::CleanupEstimate, &fake).await.unwrap();
+        let v = cleanup_estimate_in(&fake, &PACKAGE_CACHES, |d| d == "/var/cache/dnf")
+            .await
+            .unwrap();
         assert_eq!(v["journal_bytes"], 1610612736u64);
         assert_eq!(v["package_cache_bytes"], 4096);
         assert_eq!(v["package_cache_dir"], "/var/cache/dnf");
+    }
+
+    #[tokio::test]
+    async fn overview_reports_failed_units_error() {
+        let fake = FakeExec::new().on("sh", &["-c"], Output::ok(0, SAMPLE)).on(
+            "systemctl",
+            &["list-units"],
+            Output::ok(1, ""),
+        );
+        let v = run_read(&Request::Overview, &fake).await.unwrap();
+        assert!(v["failed_units"].is_null());
+        assert!(v["failed_units_error"].as_str().unwrap().contains("exit 1"));
+        assert_eq!(v["mem_total_kb"], 16000000);
+        assert_eq!(v["disks"][0]["used_pct"], 40);
+    }
+
+    #[tokio::test]
+    async fn cleanup_estimate_reports_cache_error() {
+        let timed_out = Output {
+            code: -1,
+            timed_out: true,
+            ..Output::default()
+        };
+        let fake = FakeExec::new()
+            .on(
+                "journalctl",
+                &["--disk-usage"],
+                Output::ok(0, "take up 1M in\n"),
+            )
+            .on("du", &[], timed_out);
+        let v = cleanup_estimate_in(&fake, &PACKAGE_CACHES, |d| d == "/var/cache/pacman/pkg")
+            .await
+            .unwrap();
+        assert_eq!(v["package_cache_dir"], "/var/cache/pacman/pkg");
+        assert!(v["package_cache_bytes"].is_null());
+        assert!(
+            v["package_cache_error"]
+                .as_str()
+                .unwrap()
+                .contains("timed out")
+        );
+
+        // no cache dir at all: du is not run, no error
+        let fake = FakeExec::new().on(
+            "journalctl",
+            &["--disk-usage"],
+            Output::ok(0, "take up 1M in\n"),
+        );
+        let v = cleanup_estimate_in(&fake, &PACKAGE_CACHES, |_| false)
+            .await
+            .unwrap();
+        assert!(v["package_cache_dir"].is_null() && v["package_cache_error"].is_null());
+        assert!(fake.calls().iter().all(|(p, _)| p != "du"));
     }
 }
