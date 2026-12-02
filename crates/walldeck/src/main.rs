@@ -140,10 +140,33 @@ async fn outpost() {
 /// One journal line per request; a failure to log is ignored.
 fn outpost_log(bytes: &[u8], resp: &Response) {
     use std::process::Stdio;
-    // only a known tool name is logged, never raw request text
-    let tool = protocol::parse_request(bytes)
-        .map(|r| r.name())
-        .unwrap_or("invalid");
+    let _ = std::process::Command::new("logger")
+        .args(["-t", "walldeck-outpost", "-p", "auth.notice"])
+        .arg(outpost_log_line(bytes, resp))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// The journal line: `<tool> [<unit>] <ok|refused:kind|error> [done=<bool>]`, e.g.
+/// `restart_unit nginx.service ok done=true`. Only a known tool name and a unit name
+/// that passed validation are logged, never raw request text.
+fn outpost_log_line(bytes: &[u8], resp: &Response) -> String {
+    use walldeck_core::outpost::protocol::Request;
+    let req = protocol::parse_request(bytes).ok();
+    let tool = req.as_ref().map_or("invalid", Request::name);
+    let unit = match &req {
+        Some(
+            Request::RestartUnit { unit }
+            | Request::StartJob { unit }
+            | Request::UnitStatus { unit }
+            | Request::Logs {
+                unit: Some(unit), ..
+            },
+        ) => Some(unit.as_str()),
+        _ => None,
+    };
     let outcome = match (&resp.refused, &resp.error) {
         _ if resp.ok => "ok".to_string(),
         (Some(r), _) => {
@@ -155,13 +178,19 @@ fn outpost_log(bytes: &[u8], resp: &Response) {
         }
         _ => "error".to_string(),
     };
-    let _ = std::process::Command::new("logger")
-        .args(["-t", "walldeck-outpost", "-p", "auth.notice"])
-        .arg(format!("{tool} {outcome}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let mut line = tool.to_string();
+    if let Some(unit) = unit {
+        line.push(' ');
+        line.push_str(unit);
+    }
+    line.push(' ');
+    line.push_str(&outcome);
+    if req.as_ref().is_some_and(Request::is_fix)
+        && let Some(done) = resp.data.as_ref().and_then(|d| d["done"].as_bool())
+    {
+        line.push_str(&format!(" done={done}"));
+    }
+    line
 }
 
 /// `walldeck outpost-call`: check the request here, then send it over ssh.
@@ -379,6 +408,61 @@ async fn main() -> anyhow::Result<()> {
             })
             .await?;
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use walldeck_core::outpost::protocol::Refusal;
+
+    #[test]
+    fn outpost_log_line_names_tool_unit_outcome_and_done() {
+        let done = |d: bool| Response::data(serde_json::json!({ "done": d }));
+        for (req, resp, want) in [
+            (
+                r#"{"tool":"restart_unit","args":{"unit":"nginx"}}"#,
+                done(true),
+                "restart_unit nginx.service ok done=true",
+            ),
+            (
+                r#"{"tool":"start_job","args":{"unit":"backup"}}"#,
+                done(false),
+                "start_job backup.service ok done=false",
+            ),
+            (
+                r#"{"tool":"restart_unit","args":{"unit":"sshd"}}"#,
+                Response::refused(Refusal::Denied("x".into())),
+                "restart_unit sshd.service refused:denied",
+            ),
+            (
+                r#"{"tool":"vacuum_journal"}"#,
+                done(true),
+                "vacuum_journal ok done=true",
+            ),
+            (
+                r#"{"tool":"unit_status","args":{"unit":"nginx"}}"#,
+                Response::data(serde_json::json!({ "done": true })),
+                "unit_status nginx.service ok",
+            ),
+            (
+                r#"{"tool":"logs","args":{"unit":"nginx"}}"#,
+                Response::error("boom"),
+                "logs nginx.service error",
+            ),
+            (
+                r#"{"tool":"logs"}"#,
+                Response::data(serde_json::json!([])),
+                "logs ok",
+            ),
+            (
+                r#"{"tool":"restart_unit","args":{"unit":"a b; rm -rf /"}}"#,
+                Response::refused(Refusal::BadRequest("x".into())),
+                "invalid refused:bad_request",
+            ),
+        ] {
+            assert_eq!(outpost_log_line(req.as_bytes(), &resp), want, "{req}");
         }
     }
 }
