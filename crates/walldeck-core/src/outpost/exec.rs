@@ -47,8 +47,12 @@ pub trait Exec: Sync {
     ) -> impl Future<Output = io::Result<Output>> + Send;
 }
 
-/// The real thing: `tokio::process`, no shell, `LC_ALL=C`, no stdin.
+/// The real thing: `tokio::process`, no shell, no stdin, and an environment of
+/// only [`SYSTEM_PATH`] and `LC_ALL=C` (nothing inherited from the caller).
 pub struct SystemExec;
+
+/// `PATH` for every program the outpost runs.
+pub const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Read to the end, keeping at most [`MAX_OUTPUT_BYTES`] and draining the rest.
 async fn read_capped<R: AsyncRead + Unpin>(mut r: R, buf: &mut Vec<u8>, truncated: &mut bool) {
@@ -71,6 +75,8 @@ impl Exec for SystemExec {
     async fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
         let mut child = Command::new(program)
             .args(args)
+            .env_clear()
+            .env("PATH", SYSTEM_PATH)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -200,6 +206,17 @@ mod tests {
             .unwrap();
         assert!(out.timed_out);
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn system_exec_sets_only_path_and_locale() {
+        let out = SystemExec
+            .run("env", &[], Duration::from_secs(5))
+            .await
+            .unwrap();
+        let mut vars: Vec<&str> = out.stdout.lines().collect();
+        vars.sort();
+        assert_eq!(vars, ["LC_ALL=C", &format!("PATH={SYSTEM_PATH}")]);
     }
 
     #[tokio::test]
