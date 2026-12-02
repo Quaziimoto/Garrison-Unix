@@ -4,6 +4,8 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use walldeck::server::{App, router};
 use walldeck_core::config::{self, Config};
+use walldeck_core::outpost::protocol::{self, Response};
+use walldeck_core::state::now_unix;
 use walldeck_core::{demo, hub};
 
 const EXAMPLE: &str = include_str!("../../../walldeck.example.toml");
@@ -76,6 +78,128 @@ enum Cmd {
         #[command(flatten)]
         remote: Remote,
     },
+    /// Answer one outpost request: JSON on stdin, one JSON line on stdout. Run by the
+    /// caretaker's ssh key on each machine, not by hand.
+    #[command(hide = true)]
+    Outpost,
+    /// Send one request to a machine's outpost, to try it by hand.
+    OutpostCall {
+        /// The [[host]] to ask (one with outpost = true).
+        host: String,
+        /// The tool, e.g. overview, unit_status, logs.
+        tool: String,
+        /// The tool's arguments as JSON, e.g. '{"unit":"nginx"}'.
+        args: Option<String>,
+    },
+}
+
+const OUTPOST_POLICY: &str = "/etc/walldeck/outpost.toml";
+const OUTPOST_LEDGER: &str = "/var/lib/walldeck-outpost/ledger.json";
+
+/// `walldeck outpost`: one request on stdin, exactly one JSON line on stdout, exit 0.
+/// The answer, refusal or error is in the JSON.
+async fn outpost() {
+    use std::io::{Read, Write};
+    use walldeck_core::outpost::{exec::SystemExec, fix, policy};
+    let path = |var: &str, default: &str| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(default))
+    };
+    let mut bytes = Vec::new();
+    // one byte over the limit is enough for parse_request to refuse it as too large
+    let limit = protocol::MAX_REQUEST_BYTES as u64 + 1;
+    let resp = match std::io::stdin().lock().take(limit).read_to_end(&mut bytes) {
+        Err(e) => Response::error(format!("could not read the request: {e}")),
+        Ok(_) => {
+            let policy = policy::load(&path("WALLDECK_OUTPOST_POLICY", OUTPOST_POLICY));
+            let ledger = path("WALLDECK_OUTPOST_LEDGER", OUTPOST_LEDGER);
+            let body = bytes.clone();
+            // a panic still gets an answer
+            tokio::spawn(async move {
+                fix::handle(&body, &policy, &ledger, &SystemExec, now_unix()).await
+            })
+            .await
+            .unwrap_or_else(|_| Response::error("the outpost failed unexpectedly"))
+        }
+    };
+    let line = serde_json::to_string(&resp).unwrap_or_else(|_| {
+        r#"{"version":"","ok":false,"error":"could not encode the answer"}"#.into()
+    });
+    let mut out = std::io::stdout().lock();
+    // the caller may be gone; nothing to do about it
+    let _ = writeln!(out, "{line}").and_then(|_| out.flush());
+    drop(out);
+    outpost_log(&bytes, &resp);
+}
+
+/// One journal line per request; a failure to log is ignored.
+fn outpost_log(bytes: &[u8], resp: &Response) {
+    use std::process::Stdio;
+    // only a known tool name is logged, never raw request text
+    let tool = protocol::parse_request(bytes)
+        .map(|r| r.name())
+        .unwrap_or("invalid");
+    let outcome = match (&resp.refused, &resp.error) {
+        _ if resp.ok => "ok".to_string(),
+        (Some(r), _) => {
+            let kind = serde_json::to_value(r)
+                .ok()
+                .and_then(|v| v["kind"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            format!("refused:{kind}")
+        }
+        _ => "error".to_string(),
+    };
+    let _ = std::process::Command::new("logger")
+        .args(["-t", "walldeck-outpost", "-p", "auth.notice"])
+        .arg(format!("{tool} {outcome}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// `walldeck outpost-call`: check the request here, then send it over ssh.
+async fn outpost_call(
+    path: &std::path::Path,
+    host: &str,
+    tool: String,
+    args: Option<String>,
+) -> anyhow::Result<()> {
+    let cfg = Config::load(path).map_err(anyhow::Error::from)?;
+    let Some(h) = cfg.hosts.iter().find(|h| h.name == host) else {
+        let known: Vec<&str> = cfg
+            .hosts
+            .iter()
+            .filter(|h| h.outpost)
+            .map(|h| h.name.as_str())
+            .collect();
+        let known = if known.is_empty() {
+            "none".to_string()
+        } else {
+            known.join(", ")
+        };
+        anyhow::bail!(
+            "no [[host]] called \"{host}\" in {} (hosts with outpost = true: {known})",
+            path.display()
+        );
+    };
+    let mut body = serde_json::Map::new();
+    body.insert("tool".into(), tool.into());
+    // no args given: no "args" key at all
+    if let Some(a) = args {
+        let v: serde_json::Value =
+            serde_json::from_str(&a).with_context(|| format!("args {a:?} are not JSON"))?;
+        body.insert("args".into(), v);
+    }
+    let bytes = serde_json::to_vec(&body)?;
+    let req = protocol::parse_request(&bytes).map_err(|r| anyhow::anyhow!("{r}"))?;
+    let resp = walldeck_core::outpost::client::call(h, &cfg, &req)
+        .await
+        .map_err(|e| anyhow::anyhow!("{host}: {e}"))?;
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    Ok(())
 }
 
 #[derive(clap::Args)]
@@ -124,13 +248,18 @@ fn db_path(cfg: &Config) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    if let Cmd::Outpost = cli.cmd {
+        // before any logging setup: stdout carries exactly one JSON line
+        outpost().await;
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "walldeck=info,walldeck_core=info".into()),
         )
         .init();
-    let cli = Cli::parse();
     let path = config::resolve_path(
         cli.config.as_deref(),
         std::env::var("WALLDECK_CONFIG").ok().as_deref(),
@@ -183,6 +312,8 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Ack { id, remote } => remote.client().action(id, "ack").await,
         Cmd::Mute { id, remote } => remote.client().action(id, "mute").await,
         Cmd::Unmute { id, remote } => remote.client().action(id, "unmute").await,
+        Cmd::Outpost => unreachable!("answered before logging starts"),
+        Cmd::OutpostCall { host, tool, args } => outpost_call(&path, &host, tool, args).await,
         Cmd::Serve {
             demo: scenario,
             listen,

@@ -85,6 +85,7 @@ mod tests {
             every_hours: 24.0,
             grace_minutes: 60,
             host: Some("nas".into()),
+            unit: None,
         }
     }
 

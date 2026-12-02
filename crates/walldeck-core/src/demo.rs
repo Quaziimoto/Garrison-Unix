@@ -435,6 +435,7 @@ pub fn config(mut base: Config, sc: Scenario) -> Config {
             ping: true,
             tcp: vec![22],
             http: Vec::new(),
+            outpost: false,
         })
         .collect();
     base

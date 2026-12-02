@@ -42,6 +42,7 @@ address = "192.168.1.20"
 ssh_user = "you"
 tcp = [22]
 # http = ["https://rhel-server.lan/"]
+# outpost = true         # the caretaker may ask it questions; see "Caretaker outposts" in README.md
 
 # Errors from every machine. "local" follows this machine's journal; "remote" follows
 # what other machines upload (deploy/pi-journal-remote.sh on the Pi, then
@@ -60,6 +61,7 @@ retention_days = 30
 # every_hours = 24
 # grace_minutes = 120
 # host = "backup-nas"
+# unit = "nightly-backup.service"   # lets the caretaker rerun it
 
 # Sports: the next game for each team, live scores, and finals for 12 hours.
 # ESPN needs no key. Team ids: the team's abbreviation in its league, or ESPN's number

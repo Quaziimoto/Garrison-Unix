@@ -37,7 +37,10 @@ const NO_ARG_TOOLS: [&str; 5] = [
 ];
 
 /// One request from the Pi. The tool set is closed.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+///
+/// Serializes to what [`parse_request`] reads back: tools without arguments
+/// have no `args` at all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "tool",
     content = "args",
@@ -50,8 +53,11 @@ pub enum Request {
         unit: String,
     },
     Logs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<Priority>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         since_minutes: Option<u32>,
     },
     TopProcesses,

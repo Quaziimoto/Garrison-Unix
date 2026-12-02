@@ -22,6 +22,23 @@ pub struct Config {
     pub news: News,
     pub deadman: Deadman,
     pub backup: Backup,
+    pub caretaker: Caretaker,
+}
+
+/// The caretaker's reach into other machines (see "Caretaker outposts" in the README).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Caretaker {
+    /// The ssh key that reaches each machine's outpost (and nothing else).
+    pub outpost_key: PathBuf,
+}
+
+impl Default for Caretaker {
+    fn default() -> Self {
+        Caretaker {
+            outpost_key: PathBuf::from("/var/lib/walldeck/caretaker_key"),
+        }
+    }
 }
 
 /// An outside check (healthchecks.io, Uptime Kuma push monitor) that walldeck pings, so
@@ -240,6 +257,10 @@ pub struct Checkin {
     /// Which machine the job runs on, for the wall. Default "walldeck".
     #[serde(default)]
     pub host: Option<String>,
+    /// The systemd unit that runs the job, so the caretaker can rerun it. Needs `host`
+    /// to be a [[host]] with `outpost = true`.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 fn sixty() -> u64 {
@@ -376,6 +397,9 @@ pub struct Host {
     /// URLs that must answer with a 2xx or 3xx status.
     #[serde(default)]
     pub http: Vec<String>,
+    /// This machine runs a walldeck outpost the caretaker may call.
+    #[serde(default)]
+    pub outpost: bool,
 }
 
 fn yes() -> bool {
@@ -503,6 +527,25 @@ impl Config {
                     "checkin \"{}\": every_hours must be above 0",
                     c.name
                 ));
+            }
+            if let Some(unit) = &c.unit {
+                if crate::outpost::protocol::unit_name(unit).is_err() {
+                    out.push(format!(
+                        "check-in \"{}\": unit \"{unit}\" is not a valid unit name",
+                        c.name
+                    ));
+                }
+                let on_outpost = c
+                    .host
+                    .as_deref()
+                    .and_then(|name| self.hosts.iter().find(|h| h.name == name))
+                    .is_some_and(|h| h.outpost);
+                if !on_outpost {
+                    out.push(format!(
+                        "check-in \"{}\": unit needs host = a [[host]] with outpost = true",
+                        c.name
+                    ));
+                }
             }
         }
         let mut team_names = std::collections::HashSet::new();
@@ -695,6 +738,7 @@ pub fn starter(example: &Config, hostname: &str, listen: &str, receive_journals:
         ping: true,
         tcp: Vec::new(),
         http: Vec::new(),
+        outpost: false,
     }];
     c.errors.journals = if receive_journals {
         vec!["local".into(), "remote".into()]
@@ -817,6 +861,45 @@ mod tests {
         assert!(e.message.contains("unknown journal \"cloud\""));
         assert!(e.message.contains("names may use only"));
         assert!(e.message.contains("every_hours must be above 0"));
+    }
+
+    #[test]
+    fn checkin_unit_rules() {
+        let hosts = "[[host]]\nname = \"rhel\"\noutpost = true\n[[host]]\nname = \"nas\"\n";
+        let job = |unit: &str, host: &str| {
+            format!("{hosts}[[checkin]]\nname = \"b\"\nevery_hours = 24\nunit = \"{unit}\"\n{host}")
+        };
+        let e = parse(&job("-x", "host = \"rhel\"\n")).unwrap_err();
+        assert!(
+            e.message
+                .contains("check-in \"b\": unit \"-x\" is not a valid unit name"),
+            "{}",
+            e.message
+        );
+        let e = parse(&job("backup", "host = \"nas\"\n")).unwrap_err();
+        assert!(
+            e.message
+                .contains("check-in \"b\": unit needs host = a [[host]] with outpost = true"),
+            "{}",
+            e.message
+        );
+        let e = parse(&job("backup", "")).unwrap_err();
+        assert!(e.message.contains("outpost = true"), "{}", e.message);
+        let e = parse(&job("backup", "host = \"ghost\"\n")).unwrap_err();
+        assert!(e.message.contains("outpost = true"), "{}", e.message);
+        let c = parse(&job("backup", "host = \"rhel\"\n")).unwrap();
+        assert!(c.problems().is_empty());
+        assert_eq!(c.checkins[0].unit.as_deref(), Some("backup"));
+        assert!(c.hosts[0].outpost && !c.hosts[1].outpost);
+        assert_eq!(
+            c.caretaker.outpost_key,
+            PathBuf::from("/var/lib/walldeck/caretaker_key")
+        );
+        // new fields survive the settings page's save
+        let back = Config::parse(&c.to_toml().unwrap(), Path::new("t")).unwrap();
+        assert_eq!(back, c);
+        assert!(parse("[caretaker]\noutpost_key = \"/k\"\n").is_ok());
+        assert!(parse("[caretaker]\nkey = \"/k\"\n").is_err());
     }
 
     #[test]
