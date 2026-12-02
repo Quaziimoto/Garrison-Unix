@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `walldeck errors` / `ack` / `mute` / `unmute`: talk to a running walldeck (on the Pi or here).
+//! `walldeck errors` / `ack` / `mute` / `unmute` / `ask`: talk to a running walldeck (on the Pi
+//! or here).
 use anyhow::{Context, bail};
+use futures_util::StreamExt;
+use std::io::Write;
 use walldeck_core::errors::store::{Group, GroupState};
 use walldeck_core::state::now_unix;
 
@@ -52,6 +55,123 @@ impl Client {
         }
         Ok(())
     }
+
+    /// `walldeck ask`: the answer goes to stdout as it arrives, tool calls to stderr.
+    pub async fn ask(&self, question: &str) -> anyhow::Result<()> {
+        let body = serde_json::json!({
+            "messages": [{ "role": "user", "content": question }],
+        });
+        let mut req = self
+            .http
+            .post(format!("{}/api/caretaker/ask", self.url))
+            .json(&body);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        let r = req
+            .send()
+            .await
+            .with_context(|| format!("can't reach walldeck at {}", self.url))?;
+        if !r.status().is_success() {
+            bail!("{}", r.text().await.unwrap_or_default().trim());
+        }
+        let mut out = std::io::stdout();
+        // whether the answer so far ends mid-line, so the next message starts on its own line
+        let mut open_line = false;
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut text = String::new();
+        let mut stream = r.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.context("the connection to walldeck broke")?;
+            bytes.extend_from_slice(&chunk);
+            // decode only whole UTF-8 sequences; the rest waits for the next chunk
+            let valid = match std::str::from_utf8(&bytes) {
+                Ok(s) => s.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            text.push_str(std::str::from_utf8(&bytes[..valid]).unwrap_or_default());
+            bytes.drain(..valid);
+            let (events, rest) = parse_sse(&text);
+            text = rest;
+            for (name, data) in events {
+                let v: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+                match name.as_str() {
+                    "text" => {
+                        let delta = v["delta"].as_str().unwrap_or_default();
+                        if !delta.is_empty() {
+                            open_line = !delta.ends_with('\n');
+                            out.write_all(delta.as_bytes())?;
+                            out.flush()?;
+                        }
+                    }
+                    "tool" => {
+                        if open_line {
+                            println!();
+                            open_line = false;
+                        }
+                        let tool = v["tool"].as_str().unwrap_or("a tool");
+                        match v["host"].as_str() {
+                            Some(host) => eprintln!("· looking at {tool} on {host}"),
+                            None => eprintln!("· looking at {tool}"),
+                        }
+                    }
+                    "done" => {
+                        if open_line {
+                            println!();
+                        }
+                        return Ok(());
+                    }
+                    "error" => {
+                        if open_line {
+                            println!();
+                        }
+                        bail!(
+                            "{}",
+                            v["message"].as_str().unwrap_or("the caretaker failed")
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if open_line {
+            println!();
+        }
+        bail!("the connection to walldeck closed before the answer finished")
+    }
+}
+
+/// Splits Server-Sent Events: the complete events in `buf` as (name, data), and what is left
+/// of a partial one. Comments (keep-alives) are skipped; several `data` lines join with `\n`.
+pub fn parse_sse(buf: &str) -> (Vec<(String, String)>, String) {
+    let buf = buf.replace("\r\n", "\n");
+    let mut events = Vec::new();
+    let mut rest = buf.as_str();
+    while let Some(end) = rest.find("\n\n") {
+        let block = &rest[..end];
+        rest = &rest[end + 2..];
+        let mut name = None;
+        let mut data: Option<String> = None;
+        for line in block.lines() {
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "event" => name = Some(value.to_string()),
+                "data" => match &mut data {
+                    Some(d) => {
+                        d.push('\n');
+                        d.push_str(value);
+                    }
+                    None => data = Some(value.to_string()),
+                },
+                _ => {}
+            }
+        }
+        if let Some(data) = data {
+            events.push((name.unwrap_or_else(|| "message".into()), data));
+        }
+    }
+    (events, rest.to_string())
 }
 
 fn ago(secs: u64) -> String {
@@ -111,6 +231,27 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sse_lines_parse() {
+        let (evs, rest) = parse_sse(
+            "event: text\ndata: {\"delta\":\"Hi\"}\n\n:keep-alive\n\nevent: tool\r\ndata: {\"tool\":\"x\"}\r\n\r\nevent: done\ndata: {",
+        );
+        assert_eq!(
+            evs,
+            vec![
+                ("text".to_string(), "{\"delta\":\"Hi\"}".to_string()),
+                ("tool".to_string(), "{\"tool\":\"x\"}".to_string()),
+            ]
+        );
+        assert_eq!(rest, "event: done\ndata: {");
+        let (evs, rest) = parse_sse(&format!("{rest}}}\n\n"));
+        assert_eq!(evs, vec![("done".to_string(), "{}".to_string())]);
+        assert_eq!(rest, "");
+        let (evs, rest) = parse_sse("data: a\ndata: b\n\n");
+        assert_eq!(evs, vec![("message".to_string(), "a\nb".to_string())]);
+        assert_eq!(rest, "");
+    }
 
     #[test]
     fn table_shape() {

@@ -13,7 +13,12 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::{IntervalStream, WatchStream};
+use walldeck_core::caretaker::agent::{ChatEvent, Limits, run_chat};
+use walldeck_core::caretaker::model::{LlamaModel, Message};
+use walldeck_core::caretaker::prompt::system_message;
+use walldeck_core::caretaker::toolbox::{HubToolbox, schemas};
 use walldeck_core::errors::store::GroupState;
 use walldeck_core::errors::{ErrorEvent, Level};
 use walldeck_core::hub::{CheckinError, Hub};
@@ -96,6 +101,7 @@ pub fn router(app: App) -> Router {
         .route("/api/errors/{id}/{action}", post(error_action))
         .route("/api/ingest", post(ingest))
         .route("/api/checkin/{name}", post(checkin))
+        .route("/api/caretaker/ask", post(ask))
         .with_state(app)
 }
 
@@ -337,6 +343,126 @@ async fn checkin(
             (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}\n")).into_response()
         }
     }
+}
+
+/// The most messages one chat request may carry.
+pub const ASK_MAX_MESSAGES: usize = 12;
+/// The longest one message may be, in characters.
+pub const ASK_MAX_CHARS: usize = 4000;
+const CARETAKER_OFF: &str = "the caretaker is off ([caretaker] enabled = false)";
+const CARETAKER_BUSY: &str = "the caretaker is busy, try again in a minute";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskBody {
+    messages: Vec<AskMessage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskMessage {
+    role: String,
+    content: String,
+}
+
+/// The conversation so far, or the one rule it breaks.
+fn ask_history(b: AskBody) -> Result<Vec<Message>, &'static str> {
+    if b.messages.len() > ASK_MAX_MESSAGES {
+        return Err("at most 12 messages");
+    }
+    if b.messages.last().is_none_or(|m| m.role != "user") {
+        return Err("the last message must be from the user");
+    }
+    b.messages
+        .into_iter()
+        .map(|m| {
+            if m.content.chars().count() > ASK_MAX_CHARS {
+                return Err("each message is at most 4000 characters");
+            }
+            match m.role.as_str() {
+                "user" => Ok(Message::user(m.content)),
+                "assistant" => Ok(Message::assistant(m.content)),
+                _ => Err("role must be user or assistant"),
+            }
+        })
+        .collect()
+}
+
+fn chat_event(ev: &ChatEvent) -> Event {
+    let (name, data) = match ev {
+        ChatEvent::Tool { tool, host } => {
+            ("tool", serde_json::json!({ "tool": tool, "host": host }))
+        }
+        ChatEvent::Text(delta) => ("text", serde_json::json!({ "delta": delta })),
+        ChatEvent::Done => ("done", serde_json::json!({})),
+        ChatEvent::Error(message) => ("error", serde_json::json!({ "message": message })),
+    };
+    Event::default().event(name).data(data.to_string())
+}
+
+/// Ask the caretaker: the answer streams back as `tool`, `text`, then `done` or `error`.
+/// One conversation at a time; the next waits up to [`Hub::model_wait`].
+async fn ask(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<AskBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let cfg = app.hub.config();
+    if !cfg.caretaker.enabled {
+        return (StatusCode::CONFLICT, format!("{CARETAKER_OFF}\n")).into_response();
+    }
+    let history = match body {
+        Ok(Json(b)) => match ask_history(b) {
+            Ok(h) => h,
+            Err(rule) => return bad(rule),
+        },
+        Err(e) => {
+            return bad(format!(
+                "expected JSON {{messages: [{{role, content}}]}}: {e}"
+            ));
+        }
+    };
+    let gate = app.hub.model_gate();
+    let Ok(Ok(permit)) = tokio::time::timeout(app.hub.model_wait(), gate.acquire_owned()).await
+    else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{CARETAKER_BUSY}\n"),
+        )
+            .into_response();
+    };
+    let (tx, rx) = mpsc::channel(64);
+    let hub = app.hub.clone();
+    tokio::spawn(async move {
+        // held until the chat ends, including when the client leaves
+        let _permit = permit;
+        let model = LlamaModel::new(&cfg.caretaker.model_url);
+        let tools = HubToolbox::new(hub);
+        run_chat(
+            &model,
+            &tools,
+            &schemas(&cfg),
+            system_message(&cfg, now_unix()),
+            history,
+            Limits::from_config(&cfg.caretaker),
+            &tx,
+        )
+        .await;
+    });
+    // ends after `done` or `error`; dropping the receiver is what stops the chat
+    let stream = futures_util::stream::unfold(Some(rx), |rx| async move {
+        let mut rx = rx?;
+        let ev = rx.recv().await?;
+        let last = matches!(ev, ChatEvent::Done | ChatEvent::Error(_));
+        Some((Ok::<_, Infallible>(chat_event(&ev)), (!last).then_some(rx)))
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
 }
 
 async fn state(State(app): State<App>) -> impl IntoResponse {
