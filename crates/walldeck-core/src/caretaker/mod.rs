@@ -3,4 +3,5 @@
 pub mod agent;
 pub mod model;
 pub mod prompt;
+pub mod records;
 pub mod toolbox;

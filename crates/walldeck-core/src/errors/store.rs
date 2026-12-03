@@ -66,7 +66,7 @@ pub enum Recorded {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 const SCHEMA: &str = "
@@ -92,6 +92,34 @@ CREATE TABLE IF NOT EXISTS checkins (
     last_at INTEGER NOT NULL,
     last_ok INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY,
+    host TEXT NOT NULL,
+    triggers TEXT NOT NULL,
+    opened_at INTEGER NOT NULL,
+    started_at INTEGER,
+    closed_at INTEGER,
+    state TEXT NOT NULL,
+    outcome TEXT,
+    diagnosis TEXT,
+    recommendation TEXT,
+    recap TEXT,
+    done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS incidents_opened_at ON incidents(opened_at);
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY,
+    incident INTEGER,
+    at INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    host TEXT,
+    args TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    result TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS actions_incident ON actions(incident);
+CREATE INDEX IF NOT EXISTS actions_at ON actions(at);
 ";
 
 const COLS: &str = "id, host, source, level, template, message, samples, count, first_seen, last_seen, state, acked_at";
