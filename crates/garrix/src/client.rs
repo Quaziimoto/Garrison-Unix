@@ -334,10 +334,21 @@ pub fn recaps(list: &[Incident], n: usize) -> String {
     format!("{}\n", texts.join("\n\n"))
 }
 
-/// One incident: its recap, then one line per tool call: `HH:MM tool on host: ok|refused`.
+/// How `garrix recap ID` labels the model's suggestion: log and error text from the
+/// machines reaches the model and can steer it.
+pub const SUGGESTION_LABEL: &str = "suggestion (from the model; check before running)";
+
+/// One incident: its recap (the suggestion labelled as the model's), then one line per
+/// tool call: `HH:MM tool on host: ok|refused|failed`.
 pub fn recap_detail(inc: &Incident, actions: &[Action]) -> String {
     let mut out = match inc.recap.as_deref() {
-        Some(r) => format!("{r}\n"),
+        Some(r) => r
+            .lines()
+            .map(|l| match l.strip_prefix("Suggested: ") {
+                Some(s) => format!("{SUGGESTION_LABEL}: {s}\n"),
+                None => format!("{l}\n"),
+            })
+            .collect(),
         None => format!("Incident {} on {} is still open.\n", inc.id, inc.host),
     };
     for a in actions {
@@ -348,7 +359,14 @@ pub fn recap_detail(inc: &Incident, actions: &[Action]) -> String {
             Some(h) => format!("{} on {h}", a.tool),
             None => a.tool.clone(),
         };
-        let verdict = if a.ok { "ok" } else { "refused" };
+        // only a refusal says so; unreachable hosts, errors and cancelled calls failed
+        let verdict = if a.ok {
+            "ok"
+        } else if a.result.starts_with("refused:") {
+            "refused"
+        } else {
+            "failed"
+        };
         out.push_str(&format!("{time} {what}: {verdict}\n"));
     }
     out
@@ -433,7 +451,11 @@ mod tests {
             host: host.map(String::from),
             args: "{}".into(),
             ok,
-            result: String::new(),
+            result: if ok {
+                String::new()
+            } else {
+                "refused: fixes are turned off".into()
+            },
         };
         let t = local_time(at).unwrap();
         let hm = format!("{:02}:{:02}", t.hour, t.minute);
@@ -449,6 +471,62 @@ mod tests {
         assert_eq!(lines[1], "more");
         assert_eq!(lines[2], format!("{hm} unit_status on pi: ok"));
         assert_eq!(lines[3], format!("{hm} restart_unit: refused"));
+    }
+
+    fn action(tool: &str, ok: bool, result: &str) -> Action {
+        Action {
+            id: 1,
+            incident: Some(3),
+            at: 1_700_000_000,
+            mode: garrix_core::caretaker::records::ActionMode::Auto,
+            tool: tool.into(),
+            host: Some("pi".into()),
+            args: "{}".into(),
+            ok,
+            result: result.into(),
+        }
+    }
+
+    #[test]
+    fn recap_says_failed_for_non_refusals() {
+        let inc = incident(3, IncidentState::Closed, Some("pi: needs you — x"));
+        let out = recap_detail(
+            &inc,
+            &[
+                action("restart_unit", false, "refused: fixes are turned off"),
+                action(
+                    "logs",
+                    false,
+                    "cancelled: the conversation ended or ran out of time",
+                ),
+                action("overview", false, "pi is unreachable"),
+                action("unit_status", true, "{}"),
+            ],
+        );
+        let verdicts: Vec<&str> = out
+            .lines()
+            .skip(1)
+            .map(|l| l.rsplit(": ").next().unwrap())
+            .collect();
+        assert_eq!(verdicts, ["refused", "failed", "failed", "ok"], "{out}");
+    }
+
+    #[test]
+    fn recap_labels_the_suggestion() {
+        let inc = incident(
+            3,
+            IncidentState::Closed,
+            Some(
+                "pi: suggestion — the journal fills /var\nSeen: x\nChecked: nothing\nSuggested: vacuum the journal",
+            ),
+        );
+        let out = recap_detail(&inc, &[]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[3],
+            "suggestion (from the model; check before running): vacuum the journal"
+        );
+        assert!(!out.contains("Suggested:"), "{out}");
     }
 
     #[test]

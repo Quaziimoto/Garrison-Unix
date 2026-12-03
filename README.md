@@ -359,8 +359,8 @@ delete `/etc/systemd/system/garrix-model.service`, `/usr/local/share/garrix-mode
 ## Caretaker incidents
 
 With the caretaker on (`[caretaker] enabled = true`), Garrix opens an incident when
-something gets worse: a host goes `warn` or `down`, or a new error group at level error or
-critical appears. For the first two minutes after Garrix starts it only learns what is
+something gets worse: a host goes `warn` or `down`, a new error group at level error or
+critical appears, or a warning group rises to error. For the first two minutes after Garrix starts it only learns what is
 normal, so a problem that was already there does not open one.
 
 - Triggers for the same host within 60 seconds are one incident, and an open incident
@@ -370,8 +370,12 @@ normal, so a problem that was already there does not open one.
 - When more than 10 incidents are open at once, the rest are closed as "needs you" without
   a look.
 - Incidents are looked into one at a time, in the order they opened. Each gets at most
-  `max_steps` tool calls and `max_minutes` of model time, then the model must conclude.
-  A chat question always gets the model before the next investigation step.
+  `max_steps` tool calls and `max_minutes` of model time, then the model must conclude
+  (when the time runs out it gets one last minute to do so). A chat question always gets
+  the model before the next investigation step, and no step holds the model for more
+  than 110 seconds, so a waiting question is not turned away.
+- While the model is offline, incidents wait in the queue (still merged, and still capped
+  at 10) and are looked into once it is back.
 - **Recommend-only in this version.** The model reads (Garrix's state, the outposts' read
   tools) and ends with one of three outcomes: a suggestion for you, "nothing to do", or
   "needs you". It never changes anything; fixes come in part 4.
@@ -389,6 +393,7 @@ On the command line (these talk to the running Garrix like `garrix ask`; set
 garrix incidents [--days N]      # the last 7 days by default
 garrix recap                     # the last 5 closed incidents
 garrix recap ID                  # one incident: what it found and every tool call it made
+                                 # (ok, refused, or failed: unreachable, error, cancelled)
 garrix recap --day               # the last 24 hours and what waits on you
 garrix incident-done ID          # mark an incident dealt with; it leaves the panel
 ```
@@ -397,6 +402,10 @@ garrix incident-done ID          # mark an incident dealt with; it leaves the pa
 is written; a value that is not `HH:MM` is a config error, like any other bad setting. Recaps are built from the recorded tool calls, not
 from what the model remembers; the model writes only the diagnosis and the suggestion
 (each at most 300 characters). Incident and tool-call records are kept 90 days.
+
+A suggestion is the model's, not Garrix's: error and log text from your machines reaches
+the model and can steer what it suggests. Check a suggestion before running it.
+`garrix recap ID` labels it `suggestion (from the model; check before running)`.
 
 `garrix serve --demo` shows all of this with no model and no machines: the caretaker is
 on, one demo host has an outpost with canned answers, and a scripted model plays the same

@@ -64,6 +64,17 @@ impl Drop for Job {
     }
 }
 
+impl Job {
+    /// Stops the job and waits until it has: the call it was making is dropped and
+    /// writes its "cancelled" action, so a recap built after this lists it.
+    async fn stop(mut self) {
+        self.handle.abort();
+        // cancelled, or it finished just now; either way the job is over
+        let _ = (&mut self.handle).await;
+        // dropping it clears `investigating` and `checking`
+    }
+}
+
 /// Waits for the job to end; never, when there is none.
 async fn finished(job: &mut Option<Job>) -> (i64, Result<Conclusion, JoinError>) {
     match job {
@@ -224,7 +235,9 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             if first || enabled != on.is_some() {
                 // startup, turned on or turned off: whatever was open will never finish
                 first = false;
-                job = None;
+                if let Some(j) = job.take() {
+                    j.stop().await;
+                }
                 self.interrupt();
                 on = enabled.then(|| Active {
                     started: Instant::now(),
@@ -262,7 +275,11 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             }
             if !settling && job.is_none() && a.queue.open_count() > 0 {
                 let snap = snap.unwrap_or_else(|| hub.snapshot());
-                job = self.start_next(&mut a.queue, now, &snap);
+                // while the model is offline, incidents wait in the queue (which still
+                // merges and caps them) instead of each failing; the wall says so
+                if snap.caretaker.model_ok != Some(false) {
+                    job = self.start_next(&mut a.queue, now, &snap);
+                }
             }
         }
     }
@@ -1120,6 +1137,75 @@ mod tests {
         assert!(!s.checking);
         sleep(Duration::from_secs(300)).await;
         assert_eq!(caller.seen(), vec!["restart_unit"]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_model_leaves_incidents_queued() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        hub.update(|s| s.caretaker.model_ok = Some(false));
+        let model = FakeModel::scripted(vec![conclude_recommend()]);
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(300)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Queued, "{inc:?}");
+        assert_eq!(inc.outcome, None);
+        assert_eq!(model.calls(), 0);
+        assert_eq!(hub.snapshot().caretaker.investigating, None);
+        // back online: the queued incident is looked into
+        hub.update(|s| s.caretaker.model_ok = Some(true));
+        sleep(Duration::from_secs(10)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::Recommend), "{inc:?}");
+        assert_eq!(model.calls(), 1);
+        task.abort();
+    }
+
+    /// An outpost whose every call takes two minutes.
+    struct HangCaller;
+
+    impl OutpostCaller for HangCaller {
+        fn call<'a>(
+            &'a self,
+            _host: &'a Host,
+            _cfg: &'a Config,
+            _req: &'a Request,
+        ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+            Box::pin(async {
+                sleep(Duration::from_secs(120)).await;
+                Ok(Response::data(json!({"lines": []})))
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_call_is_in_the_recap() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::scripted(vec![call("c1", "logs", json!({"host": "nas"}))]);
+        let task = tokio::spawn(runner_with(&hub, model, Arc::new(HangCaller)).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(65)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Running, "the call hangs");
+        let mut off = (*hub.config()).clone();
+        off.caretaker.enabled = false;
+        hub.set_config(off);
+        sleep(Duration::from_secs(5)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(tools_of(&hub, inc.id), vec![("logs".into(), false)]);
+        let recap = inc.recap.as_deref().unwrap();
+        assert!(
+            recap.contains("Checked: logs on nas (1 refused or failed)"),
+            "{recap}"
+        );
+        let s = hub.snapshot().caretaker;
+        assert_eq!(s.investigating, None);
+        assert!(!s.checking);
         task.abort();
     }
 

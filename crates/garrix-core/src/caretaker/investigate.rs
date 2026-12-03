@@ -13,6 +13,7 @@ use crate::caretaker::agent::{
 use crate::caretaker::model::{Message, Model, ModelError};
 use crate::caretaker::records::Outcome;
 use crate::caretaker::toolbox::{Toolbox, is_fix_tool};
+use crate::hub::BACKGROUND_TURN;
 
 /// The tool the model ends an investigation with. Handled here, never by the toolbox.
 pub const CONCLUDE: &str = "conclude";
@@ -24,6 +25,15 @@ pub const CONCLUDE_NOTE: &str =
 /// Added before the last turn when the prompt has no room left for more tool results.
 pub const ROOM_NOTE: &str =
     "There's no room left for more tool calls. Call conclude now with what you found.";
+
+/// Added before the one conclude-only turn after the time limit ran out.
+pub const OUT_OF_TIME_NOTE: &str = "You are out of time. Call conclude now with what you found.";
+
+/// The result of a tool call cut off, or never run, because the time limit ran out.
+pub const NOT_RUN: &str = "not run: out of time";
+
+/// How long the one conclude-only turn after the time limit may take.
+pub const OUT_OF_TIME_TURN: Duration = Duration::from_secs(60);
 
 /// Added after the model's first answer in plain text; the tools are still offered.
 pub const NUDGE: &str = "Use the tools to look, then call conclude. Don't answer in plain text.";
@@ -101,7 +111,9 @@ pub trait TurnGate: Sync {
 }
 
 /// Looks into one incident: at most `max_steps` tool calls and `max_minutes` of model
-/// time, then the model must conclude. Never fails: every problem ends in `needs_you`.
+/// time, then the model must conclude; when the time runs out it gets one conclude-only
+/// turn of [`OUT_OF_TIME_TURN`]. No turn holds the model longer than
+/// [`BACKGROUND_TURN`]. Never fails: every problem ends in `needs_you`.
 /// The fix tools and the `fixed` outcome are offered and accepted only while
 /// [`Toolbox::fixes_on`] says so; it is read again every turn.
 #[allow(clippy::too_many_arguments)]
@@ -149,8 +161,15 @@ async fn investigate_within(
     let mut deadline = Instant::now() + budget;
     // turns the model answered in plain text: the first is nudged, the second ends it
     let mut prose: u32 = 0;
+    // the time ran out: one conclude-only turn is left
+    let mut out_of_time = false;
     loop {
-        let note = if prose >= 2 {
+        if Instant::now() >= deadline {
+            out_of_time = true;
+        }
+        let note = if out_of_time {
+            Some(OUT_OF_TIME_NOTE)
+        } else if prose >= 2 {
             Some(PROSE_NOTE)
         } else if steps >= max_steps {
             Some(CONCLUDE_NOTE)
@@ -171,12 +190,25 @@ async fn investigate_within(
         let asked = Instant::now();
         let permit = gate.turn_permit().await;
         deadline += asked.elapsed();
+        // a turn never holds the model so long that a waiting chat gives up
+        let now = Instant::now();
+        let ends = if out_of_time {
+            now + OUT_OF_TIME_TURN
+        } else {
+            deadline
+        };
+        let ends = ends.min(now + BACKGROUND_TURN);
         // the model's text is not shown anywhere; it stays only as the assistant message
-        let turn = model.turn(&messages, &offer, deadline, &mut |_| {}).await;
+        let turn = model.turn(&messages, &offer, ends, &mut |_| {}).await;
         drop(permit);
         let turn = match turn {
             Ok(turn) => turn,
-            Err(ModelError::Timeout) => return needs_you(OUT_OF_TIME.into()),
+            // the last chance failed: it ends as out of time, whatever the error
+            Err(_) if out_of_time => return needs_you(OUT_OF_TIME.into()),
+            Err(ModelError::Timeout) => {
+                out_of_time = true;
+                continue;
+            }
             Err(e) => return needs_you(shorten(&format!("the model failed: {e}"))),
         };
         // and again for the answer: `fixed` counts only if fixes are still on
@@ -194,6 +226,9 @@ async fn investigate_within(
             .find_map(|c| parse_conclusion(&c.arguments, fixes))
         {
             return c;
+        }
+        if out_of_time {
+            return needs_you(OUT_OF_TIME.into());
         }
         if last {
             return needs_you(NO_CONCLUSION.into());
@@ -220,28 +255,39 @@ async fn investigate_within(
         messages.push(assistant);
         for c in calls {
             let left = room(used);
-            let result = if left < MIN_ROOM {
+            let result = if out_of_time {
+                // the calls after the one the deadline cut
+                Message::tool_result(c.id, NOT_RUN)
+            } else if left < MIN_ROOM {
                 Message::tool_result(c.id, SKIPPED)
             } else if c.name == CONCLUDE {
                 Message::tool_result(c.id, bad_conclude)
             } else if is_fix_tool(&c.name) {
                 // none is sent once time is up, but one sent is never cut: the
-                // outpost's own timeouts bound it
+                // outpost's own timeouts bound it, and the model hears how it went
                 if Instant::now() >= deadline {
-                    return needs_you(OUT_OF_TIME.into());
+                    out_of_time = true;
+                    Message::tool_result(c.id, NOT_RUN)
+                } else {
+                    let outcome = tools.call(&c.name, &c.arguments).await;
+                    if Instant::now() >= deadline {
+                        out_of_time = true;
+                    }
+                    fit_result(c.id, outcome.text, left)
                 }
-                let outcome = tools.call(&c.name, &c.arguments).await;
-                if Instant::now() >= deadline {
-                    return needs_you(OUT_OF_TIME.into());
-                }
-                fit_result(c.id, outcome.text, left)
             } else {
                 let outcome = tokio::select! {
-                    o = tools.call(&c.name, &c.arguments) => o,
+                    o = tools.call(&c.name, &c.arguments) => Some(o),
                     // the call is dropped; the outpost's ssh child is killed with it
-                    _ = tokio::time::sleep_until(deadline) => return needs_you(OUT_OF_TIME.into()),
+                    _ = tokio::time::sleep_until(deadline) => None,
                 };
-                fit_result(c.id, outcome.text, left)
+                match outcome {
+                    Some(o) => fit_result(c.id, o.text, left),
+                    None => {
+                        out_of_time = true;
+                        Message::tool_result(c.id, NOT_RUN)
+                    }
+                }
             };
             used += chars(&result);
             messages.push(result);
@@ -328,6 +374,8 @@ mod tests {
         script: Mutex<VecDeque<Reply>>,
         /// The messages and tools of every call.
         calls: Mutex<Vec<(Vec<Message>, Vec<Value>)>>,
+        /// The deadline each call was given, and when it was asked.
+        deadlines: Mutex<Vec<(Instant, Instant)>>,
     }
 
     impl FakeModel {
@@ -335,7 +383,12 @@ mod tests {
             FakeModel {
                 script: Mutex::new(replies.into()),
                 calls: Mutex::new(Vec::new()),
+                deadlines: Mutex::new(Vec::new()),
             }
+        }
+
+        fn deadlines(&self) -> Vec<(Instant, Instant)> {
+            self.deadlines.lock().unwrap().clone()
         }
 
         fn calls(&self) -> Vec<(Vec<Message>, Vec<Value>)> {
@@ -355,6 +408,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((messages.to_vec(), tools.to_vec()));
+            self.deadlines
+                .lock()
+                .unwrap()
+                .push((Instant::now(), deadline));
             if Instant::now() >= deadline {
                 return Err(ModelError::Timeout);
             }
@@ -669,11 +726,15 @@ mod tests {
         let hub = Hub::new(cfg.clone(), true);
         let tools = HubToolbox::with_caller(hub.clone(), std::sync::Arc::new(SlowOutpost))
             .logging(ActionMode::Auto, Some(1));
-        let model = FakeModel::scripted(vec![Ok(one(
-            "c1",
-            "restart_unit",
-            json!({"host": "rhel", "unit": "nginx"}),
-        ))]);
+        let model = FakeModel::scripted(vec![
+            Ok(one(
+                "c1",
+                "restart_unit",
+                json!({"host": "rhel", "unit": "nginx"}),
+            )),
+            // the one conclude-only turn after the deadline, answered in prose
+            Ok(answer("I restarted nginx")),
+        ]);
         let offered = schemas(&cfg);
         let c = investigate_within(
             &model,
@@ -689,7 +750,9 @@ mod tests {
             .await
             .expect("the investigation ends after the fix returns");
         assert_eq!(c, needs(OUT_OF_TIME));
-        assert_eq!(model.calls().len(), 1, "no turn after the deadline");
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2, "one conclude-only turn after the deadline");
+        assert_eq!(calls[1].1, vec![conclude_schema(true)]);
         let acts = hub.store().actions_for(1).unwrap();
         assert_eq!(acts.len(), 1, "{acts:?}");
         assert_eq!(acts[0].tool, "restart_unit");
@@ -1040,7 +1103,8 @@ mod tests {
             needs("the model failed: the model is offline (refused).")
         );
         // running out of time mid-turn reads the same as during a tool call
-        let model = FakeModel::scripted(vec![Err(ModelError::Timeout)]);
+        let model =
+            FakeModel::scripted(vec![Err(ModelError::Timeout), Ok(answer("still looking"))]);
         let c = run(&model, &FakeTools::default(), 8).await;
         assert_eq!(c, needs("the caretaker ran out of time before finishing"));
     }
@@ -1073,7 +1137,10 @@ mod tests {
 
     #[tokio::test]
     async fn running_out_of_model_time_means_needs_you() {
-        let model = FakeModel::scripted(vec![Ok(one("a", "logs", json!({})))]);
+        let model = FakeModel::scripted(vec![
+            Ok(one("a", "logs", json!({}))),
+            Ok(answer("still looking")),
+        ]);
         let schemas = read_schemas();
         let c = investigate_within(
             &model,
@@ -1089,6 +1156,86 @@ mod tests {
             .await
             .expect("the investigation stops at its deadline");
         assert_eq!(c, needs(OUT_OF_TIME));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn out_of_time_gets_one_conclude_turn() {
+        let concluded = json!({"outcome": "needs_you", "diagnosis": "the logs never came back"});
+        let model = FakeModel::scripted(vec![
+            Ok(calls(&[("a", "logs", json!({})), ("b", "logs", json!({}))])),
+            Ok(one("c", CONCLUDE, concluded)),
+        ]);
+        let c = investigate_within(
+            &model,
+            &SlowTools,
+            &Open,
+            &read_schemas(),
+            "SYS".into(),
+            "BRIEF".into(),
+            8,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(c, needs("the logs never came back"));
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2);
+        let (msgs, offered) = &calls[1];
+        assert_eq!(offered, &vec![conclude_schema(false)]);
+        assert_eq!(msgs.last(), Some(&Message::user(OUT_OF_TIME_NOTE)));
+        // every call has its result, the cut one and the one never run
+        let results: Vec<_> = msgs.iter().filter(|m| m.role == Role::Tool).collect();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|m| m.content == NOT_RUN), "{results:?}");
+        // the turn has its own short deadline
+        let (asked, deadline) = model.deadlines()[1];
+        assert_eq!(deadline - asked, OUT_OF_TIME_TURN);
+        assert_eq!(OUT_OF_TIME_TURN, Duration::from_secs(60));
+
+        // the model answers in prose instead: out of time
+        let model = FakeModel::scripted(vec![
+            Ok(one("a", "logs", json!({}))),
+            Ok(answer("I could not finish")),
+        ]);
+        let c = investigate_within(
+            &model,
+            &SlowTools,
+            &Open,
+            &read_schemas(),
+            "SYS".into(),
+            "BRIEF".into(),
+            8,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(c, needs(OUT_OF_TIME));
+        assert_eq!(model.calls().len(), 2, "only one turn after the deadline");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_turn_is_capped_below_model_wait() {
+        use crate::hub::{BACKGROUND_TURN, MODEL_WAIT};
+        assert_eq!(MODEL_WAIT, Duration::from_secs(120));
+        assert_eq!(BACKGROUND_TURN, MODEL_WAIT - Duration::from_secs(10));
+        let model = FakeModel::scripted(vec![
+            Ok(one("a", "logs", json!({}))),
+            Ok(one(
+                "b",
+                CONCLUDE,
+                json!({"outcome": "no_action", "diagnosis": "fine"}),
+            )),
+        ]);
+        // five minutes for the whole investigation
+        let c = run(&model, &FakeTools::default(), 8).await;
+        assert_eq!(c.diagnosis, "fine");
+        let deadlines = model.deadlines();
+        assert_eq!(deadlines.len(), 2);
+        for (asked, deadline) in deadlines {
+            assert!(
+                deadline - asked <= Duration::from_secs(110),
+                "{:?}",
+                deadline - asked
+            );
+        }
     }
 
     struct SlowTools;

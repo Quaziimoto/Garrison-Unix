@@ -44,7 +44,11 @@ impl Drop for Foreground {
 const BACKGROUND_POLL: Duration = Duration::from_millis(500);
 
 /// How long a request waits for its turn with the model, unless changed.
-pub const MODEL_WAIT: Duration = Duration::from_secs(60);
+pub const MODEL_WAIT: Duration = Duration::from_secs(120);
+
+/// The longest one background (incident) turn may hold the model: 10 s under
+/// [`MODEL_WAIT`], so a chat that waits behind it still gets its turn.
+pub const BACKGROUND_TURN: Duration = Duration::from_secs(MODEL_WAIT.as_secs() - 10);
 
 /// The meta key of the last daily summary.
 pub const DAILY_KEY: &str = "caretaker_daily";
