@@ -190,15 +190,17 @@ impl Store {
     }
 
     /// Keeps the first 10 triggers; the rest are counted in a last `…and N more` entry.
-    pub fn add_trigger(&mut self, id: i64, trigger: &str) -> rusqlite::Result<()> {
+    pub fn add_trigger(&mut self, id: i64, trigger: &str) -> rusqlite::Result<bool> {
         let Some(stored) = self
             .db
-            .query_row("SELECT triggers FROM incidents WHERE id = ?1", [id], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT triggers FROM incidents WHERE id = ?1 AND state != 'closed'",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
             .optional()?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let mut list: Vec<String> = serde_json::from_str(&stored).unwrap_or_default();
         let more = list
@@ -211,19 +213,19 @@ impl Store {
             None if list.len() < MAX_TRIGGERS => list.push(trigger.to_string()),
             None => list.push("…and 1 more".to_string()),
         }
-        self.db.execute(
-            "UPDATE incidents SET triggers = ?2 WHERE id = ?1",
+        let n = self.db.execute(
+            "UPDATE incidents SET triggers = ?2 WHERE id = ?1 AND state != 'closed'",
             params![id, serde_json::to_string(&list).unwrap()],
-        )?;
-        Ok(())
+        )? > 0;
+        Ok(n)
     }
 
-    pub fn start_incident(&mut self, id: i64, now: u64) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE incidents SET state = ?3, started_at = ?2 WHERE id = ?1",
+    pub fn start_incident(&mut self, id: i64, now: u64) -> rusqlite::Result<bool> {
+        let n = self.db.execute(
+            "UPDATE incidents SET state = ?3, started_at = ?2 WHERE id = ?1 AND state = 'queued'",
             params![id, now as i64, IncidentState::Running.as_str()],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
     pub fn close_incident(
@@ -234,10 +236,11 @@ impl Store {
         diagnosis: &str,
         recommendation: Option<&str>,
         recap: &str,
-    ) -> rusqlite::Result<()> {
-        self.db.execute(
+    ) -> rusqlite::Result<bool> {
+        let n = self.db.execute(
             "UPDATE incidents SET state = ?7, closed_at = ?2, outcome = ?3,
-               diagnosis = ?4, recommendation = ?5, recap = ?6 WHERE id = ?1",
+               diagnosis = ?4, recommendation = ?5, recap = ?6
+             WHERE id = ?1 AND state != 'closed'",
             params![
                 id,
                 now as i64,
@@ -248,7 +251,7 @@ impl Store {
                 IncidentState::Closed.as_str()
             ],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
     pub fn incident(&self, id: i64) -> rusqlite::Result<Option<Incident>> {
@@ -283,10 +286,11 @@ impl Store {
         st.query_map([since as i64], incident_row)?.collect()
     }
 
-    /// Returns false when there is no such incident.
+    /// Returns false unless the incident is closed and not yet done.
     pub fn mark_done(&mut self, id: i64, now: u64) -> rusqlite::Result<bool> {
         let n = self.db.execute(
-            "UPDATE incidents SET done_at = ?2 WHERE id = ?1",
+            "UPDATE incidents SET done_at = ?2
+             WHERE id = ?1 AND state = 'closed' AND done_at IS NULL",
             params![id, now as i64],
         )?;
         Ok(n > 0)
@@ -359,7 +363,7 @@ impl Store {
     /// Drop incidents (with their actions) and chat actions older than `days`.
     /// Returns how many rows went.
     pub fn prune_caretaker(&mut self, now: u64, days: u64) -> rusqlite::Result<usize> {
-        let cutoff = now.saturating_sub(days * 86400) as i64;
+        let cutoff = now.saturating_sub(days.saturating_mul(86400)) as i64;
         let tx = self.db.transaction()?;
         let a = tx.execute(
             "DELETE FROM actions WHERE at < ?1
@@ -488,8 +492,44 @@ mod tests {
         assert_eq!(s.waiting_on_owner(0).unwrap(), vec![inc]);
         assert!(s.mark_done(id, 130).unwrap());
         assert!(s.waiting_on_owner(0).unwrap().is_empty());
+        assert!(!s.mark_done(id, 140).unwrap(), "already done");
         assert!(!s.mark_done(999, 130).unwrap());
         assert_eq!(s.incident(999).unwrap(), None);
+    }
+
+    #[test]
+    fn closed_incidents_are_final() {
+        let mut s = Store::in_memory();
+        let id = s.open_incident("a", "x", 1).unwrap();
+        assert!(s.start_incident(id, 2).unwrap());
+        assert!(!s.start_incident(id, 3).unwrap(), "only queued starts");
+        assert!(
+            s.close_incident(id, 4, Outcome::NoAction, "d1", None, "r1")
+                .unwrap()
+        );
+        assert!(
+            !s.close_incident(id, 5, Outcome::NeedsYou, "d2", Some("x"), "r2")
+                .unwrap()
+        );
+        assert!(!s.start_incident(id, 6).unwrap());
+        assert!(!s.add_trigger(id, "late").unwrap());
+        let inc = s.incident(id).unwrap().unwrap();
+        assert_eq!(inc.outcome, Some(Outcome::NoAction));
+        assert_eq!(inc.recap.as_deref(), Some("r1"));
+        assert_eq!((inc.closed_at, inc.triggers.len()), (Some(4), 1));
+        assert!(!s.add_trigger(999, "x").unwrap());
+    }
+
+    #[test]
+    fn mark_done_needs_a_closed_incident() {
+        let mut s = Store::in_memory();
+        let id = s.open_incident("a", "x", 1).unwrap();
+        assert!(!s.mark_done(id, 2).unwrap());
+        s.close_incident(id, 3, Outcome::NeedsYou, "d", None, "r")
+            .unwrap();
+        assert!(s.mark_done(id, 4).unwrap());
+        assert!(!s.mark_done(id, 5).unwrap());
+        assert_eq!(s.incident(id).unwrap().unwrap().done_at, Some(4));
     }
 
     #[test]
@@ -608,11 +648,16 @@ mod tests {
             let id = s.open_incident("a", "x", t).unwrap();
             s.close_incident(id, t, o, "d", None, "r").unwrap();
         }
+        // opened before `since`, closed after it: counted
+        let id = s.open_incident("a", "x", 1).unwrap();
+        s.close_incident(id, 50, Outcome::Recommend, "d", None, "r")
+            .unwrap();
         s.open_incident("a", "x", 40).unwrap(); // still open: not counted
         let c = s.outcome_counts(15).unwrap();
         assert_eq!(c.get("no_action"), Some(&1));
         assert_eq!(c.get("needs_you"), Some(&1));
-        assert_eq!(c.len(), 2);
+        assert_eq!(c.get("recommend"), Some(&1));
+        assert_eq!(c.len(), 3);
     }
 
     #[test]
