@@ -323,14 +323,14 @@
 - Produces:
   - `deploy/walldeck-model.service`:
     - Settings: `Description=walldeck caretaker model (llama-server)`, `After=network.target`, `DynamicUser=yes`, `StateDirectory=walldeck-model`.
-    - `ExecStart=/usr/local/bin/llama-server --model /var/lib/walldeck-model/model.gguf --host 127.0.0.1 --port 8081 --ctx-size 8192 --threads 3 --jinja`.
+    - `ExecStart=/usr/local/bin/llama-server --model /usr/local/share/walldeck-model/model.gguf --host 127.0.0.1 --port 8081 --ctx-size 8192 --threads 3 --parallel 1 --jinja`.
     - Limits: `MemoryMax=3G`, `Nice=10`, `CPUWeight=20`, `Restart=on-failure`, `RestartSec=10`.
     - Hardening: `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`.
     - `[Install] WantedBy=multi-user.target`.
     - A header comment says what it is and that part 4's installer will install it.
   - A README section titled exactly "Caretaker model", covering the manual setup until part 4 automates it:
     1. Get a `llama-server` binary for arm64 (build llama.cpp, or use its release build; mark *verify*) into `/usr/local/bin`.
-    2. Download a Qwen3.5-2B GGUF (Q4_K_M) into `/var/lib/walldeck-model/model.gguf` (*verify* the exact Hugging Face repo name; give the command shape with a placeholder, never a guessed URL).
+    2. Download a Qwen3.5-2B GGUF (Q4_K_M) into `/usr/local/share/walldeck-model/model.gguf` (*verify* the exact Hugging Face repo name; give the command shape with a placeholder, never a guessed URL).
     3. Install and enable the unit.
     4. Check with `curl -s http://127.0.0.1:8081/health`.
     5. Set `[caretaker] enabled = true`.

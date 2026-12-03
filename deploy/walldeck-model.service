@@ -2,7 +2,7 @@
 # llama-server (llama.cpp) serving Qwen3.5-2B on 127.0.0.1:8081 only.
 # Part 4's installer (install.sh --caretaker) will install it; until then see README.md,
 # "Caretaker model". Needs /usr/local/bin/llama-server and the model at
-# /var/lib/walldeck-model/model.gguf (StateDirectory; must be world-readable, since
+# /usr/local/share/walldeck-model/model.gguf (must be world-readable, since
 # DynamicUser picks the user).
 # Capped so the wall always wins: 3 GB of memory, low CPU priority and weight, 3 threads.
 [Unit]
@@ -11,8 +11,7 @@ After=network.target
 
 [Service]
 DynamicUser=yes
-StateDirectory=walldeck-model
-ExecStart=/usr/local/bin/llama-server --model /var/lib/walldeck-model/model.gguf --host 127.0.0.1 --port 8081 --ctx-size 8192 --threads 3 --jinja
+ExecStart=/usr/local/bin/llama-server --model /usr/local/share/walldeck-model/model.gguf --host 127.0.0.1 --port 8081 --ctx-size 8192 --threads 3 --parallel 1 --jinja
 MemoryMax=3G
 Nice=10
 CPUWeight=20

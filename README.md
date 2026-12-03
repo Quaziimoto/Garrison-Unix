@@ -298,13 +298,13 @@ real Pi. Please run the first `walldeck ask` below and report what happens.
    binary can find them, for example in `/usr/local/lib` followed by `sudo ldconfig`.
 
 2. Put a Qwen3.5-2B GGUF (Q4_K_M quantization, about 1.5 GB) at
-   `/var/lib/walldeck-model/model.gguf`. Find the repository on Hugging Face yourself
+   `/usr/local/share/walldeck-model/model.gguf`. Find the repository on Hugging Face yourself
    (search "Qwen3.5-2B GGUF"; check the file is Q4_K_M) and download it:
 
    ```sh
-   sudo mkdir -p /var/lib/walldeck-model
-   sudo curl -fL -o /var/lib/walldeck-model/model.gguf "<the file's download URL from Hugging Face>"
-   sudo chmod 644 /var/lib/walldeck-model/model.gguf
+   sudo mkdir -p /usr/local/share/walldeck-model
+   sudo curl -fL -o /usr/local/share/walldeck-model/model.gguf "<the file's download URL from Hugging Face>"
+   sudo chmod 644 /usr/local/share/walldeck-model/model.gguf
    ```
 
    The file must be world-readable: the unit runs as a throwaway user (`DynamicUser`).
@@ -348,7 +348,7 @@ real Pi. Please run the first `walldeck ask` below and report what happens.
 
 To turn it all off: set `enabled = false` (or remove the `[caretaker]` section) and restart
 walldeck, then `sudo systemctl disable --now walldeck-model`. To remove it completely, also
-delete `/etc/systemd/system/walldeck-model.service`, `/var/lib/walldeck-model` and
+delete `/etc/systemd/system/walldeck-model.service`, `/usr/local/share/walldeck-model` and
 `/usr/local/bin/llama-server`.
 
 ## What the installer sets up
