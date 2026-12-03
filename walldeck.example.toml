@@ -198,7 +198,8 @@ keep = 7
 # The caretaker: a small local model that answers questions about the homelab. It only
 # looks for now. Set up the model first; see "Caretaker model" in README.md.
 # [caretaker]
-# enabled = false                       # turn the chat on once the model runs
+# enabled = false                       # turn chat and incidents on once the model runs
 # model_url = "http://127.0.0.1:8081"   # where llama-server listens
 # max_steps = 8                         # most tool calls per question (1 to 20)
 # max_minutes = 5                       # longest one question may take (1 to 30)
+# daily_recap = "08:00"                 # when the wall's daily summary is written (local HH:MM)

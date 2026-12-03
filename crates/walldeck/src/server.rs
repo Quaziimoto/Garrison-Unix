@@ -449,8 +449,11 @@ async fn ask(
         }
     };
     let gate = app.hub.model_gate();
-    let Ok(Ok(permit)) = tokio::time::timeout(app.hub.model_wait(), gate.acquire_owned()).await
-    else {
+    // while this waits, background investigations leave the model to the chat
+    let waiting = app.hub.foreground();
+    let got = tokio::time::timeout(app.hub.model_wait(), gate.acquire_owned()).await;
+    drop(waiting);
+    let Ok(Ok(permit)) = got else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{CARETAKER_BUSY}\n"),

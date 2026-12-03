@@ -6,5 +6,6 @@ pub mod model;
 pub mod prompt;
 pub mod queue;
 pub mod records;
+pub mod runner;
 pub mod toolbox;
 pub mod triggers;

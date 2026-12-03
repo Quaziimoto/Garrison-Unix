@@ -81,6 +81,12 @@ pub fn start(hub: &Arc<Hub>) -> Collectors {
         if let Some(url) = cfg.deadman.url.clone() {
             tasks.push(tokio::spawn(deadman::follow_deadman(hub.clone(), url)));
         }
+        // the caretaker looks into real problems only, never demo data
+        if cfg.caretaker.enabled {
+            tasks.push(tokio::spawn(crate::caretaker::runner::follow_caretaker(
+                hub.clone(),
+            )));
+        }
     }
     tasks.push(tokio::spawn(maintenance::run(hub.clone())));
     Collectors(tasks)

@@ -1,0 +1,763 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The caretaker's background task: it watches walldeck's state, turns what got worse
+//! into incidents, looks into them one at a time, checks the model's health, and writes
+//! the daily summary. Nothing here holds a Hub lock across an `.await`, and the
+//! investigation runs in its own task so this loop never waits on the model.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::task::{JoinError, JoinHandle};
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::caretaker::investigate::{Conclusion, TurnGate, investigate};
+use crate::caretaker::model::{LlamaModel, Model};
+use crate::caretaker::prompt::{incident_brief, incident_system};
+use crate::caretaker::queue::Queue;
+use crate::caretaker::records::{ActionMode, Outcome, recap_text};
+use crate::caretaker::toolbox::{HubToolbox, schemas};
+use crate::caretaker::triggers::Watch;
+use crate::hub::{DAILY_KEY, Hub};
+use crate::state::{Status, now_unix};
+
+/// After the runner starts, this long only learns what is normal; nothing triggers.
+pub const SETTLE_SECS: u64 = 120;
+
+/// How often the runner looks, besides whenever the state changes.
+const TICK: Duration = Duration::from_secs(2);
+
+/// The health check gives up after this long.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The meta key of the local date the last daily summary was written for.
+const DAILY_DATE_KEY: &str = "caretaker_daily_date";
+
+/// The diagnosis when the investigation's task itself failed.
+const CRASHED: &str = "the investigation stopped unexpectedly";
+
+/// The model permit for one investigation turn, given only while no chat waits.
+pub struct HubGate(pub Arc<Hub>);
+
+impl TurnGate for HubGate {
+    async fn turn_permit(&self) -> Box<dyn Send> {
+        Box::new(self.0.background_permit().await)
+    }
+}
+
+/// The running investigation. Dropping it (config reload, shutdown) stops it; the next
+/// runner's `interrupt_open` closes its incident.
+struct Job {
+    id: i64,
+    handle: JoinHandle<Conclusion>,
+    hub: Arc<Hub>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.handle.abort();
+        self.hub.update(|s| s.caretaker.investigating = None);
+    }
+}
+
+/// Waits for the job to end; never, when there is none.
+async fn finished(job: &mut Option<Job>) -> (i64, Result<Conclusion, JoinError>) {
+    match job {
+        Some(j) => {
+            let r = (&mut j.handle).await;
+            (j.id, r)
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The background caretaker. Production uses [`Runner::new`]; tests inject a model and
+/// a toolbox through [`Runner::with`].
+pub struct Runner<M> {
+    hub: Arc<Hub>,
+    model: Arc<M>,
+    /// A plain toolbox; the runner makes it log each call under its incident.
+    tools: Box<dyn Fn() -> HubToolbox + Send + Sync>,
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    health_every: Option<Duration>,
+}
+
+impl Runner<LlamaModel> {
+    pub fn new(hub: Arc<Hub>) -> Runner<LlamaModel> {
+        let model = Arc::new(LlamaModel::new(&hub.config().caretaker.model_url));
+        let h = hub.clone();
+        Runner::with(hub, model, move || HubToolbox::new(h.clone()))
+            .health_every(Duration::from_secs(60))
+    }
+}
+
+impl<M: Model + Send + Sync + 'static> Runner<M> {
+    /// No health checks unless [`Runner::health_every`] turns them on.
+    pub fn with(
+        hub: Arc<Hub>,
+        model: Arc<M>,
+        tools: impl Fn() -> HubToolbox + Send + Sync + 'static,
+    ) -> Runner<M> {
+        Runner {
+            hub,
+            model,
+            tools: Box::new(tools),
+            clock: Box::new(now_unix),
+            health_every: None,
+        }
+    }
+
+    /// Unix seconds; tests use one that follows tokio's paused time.
+    pub fn clock(mut self, f: impl Fn() -> u64 + Send + Sync + 'static) -> Runner<M> {
+        self.clock = Box::new(f);
+        self
+    }
+
+    pub fn health_every(mut self, every: Duration) -> Runner<M> {
+        self.health_every = Some(every);
+        self
+    }
+
+    /// Runs until dropped.
+    pub async fn run(self) {
+        let hub = self.hub.clone();
+        match hub.store().interrupt_open((self.clock)()) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("caretaker: closed {n} unfinished incidents"),
+            Err(e) => tracing::error!("caretaker: could not close unfinished incidents: {e}"),
+        }
+        hub.update(|s| s.caretaker.investigating = None);
+        hub.refresh_caretaker();
+
+        let started = Instant::now();
+        let mut watch = Watch::baseline(&hub.snapshot());
+        let mut queue = Queue::new();
+        let mut job: Option<Job> = None;
+        let mut changes = hub.subscribe();
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut health = self.health_every.map(|every| {
+            let mut i = tokio::time::interval(every);
+            i.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            i
+        });
+        let http = reqwest::Client::builder()
+            .timeout(HEALTH_TIMEOUT)
+            .build()
+            .expect("http client");
+
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                r = changes.changed() => {
+                    if r.is_err() {
+                        return;
+                    }
+                }
+                (id, r) = finished(&mut job) => {
+                    // dropping the job also clears `investigating`
+                    job = None;
+                    let c = r.unwrap_or_else(|e| {
+                        tracing::error!("caretaker: investigation {id} failed: {e}");
+                        Conclusion {
+                            outcome: Outcome::NeedsYou,
+                            diagnosis: CRASHED.into(),
+                            recommendation: None,
+                        }
+                    });
+                    self.close(id, &c);
+                    queue.finish(id);
+                    hub.refresh_caretaker();
+                }
+                _ = next_tick(&mut health) => {
+                    // the model is busy during an investigation: keep the last answer
+                    if job.is_none() {
+                        self.check_health(&http).await;
+                    }
+                    continue;
+                }
+            }
+            let now = (self.clock)();
+            self.daily(now);
+            let snap = hub.snapshot();
+            if started.elapsed() < Duration::from_secs(SETTLE_SECS) {
+                watch = Watch::baseline(&snap);
+                continue;
+            }
+            let triggers = watch.diff(&snap);
+            if !triggers.is_empty() {
+                {
+                    let mut st = hub.store();
+                    for t in &triggers {
+                        if let Err(e) = queue.push(t, now, &mut st) {
+                            tracing::error!("caretaker: could not record incident: {e}");
+                        }
+                    }
+                }
+                hub.refresh_caretaker();
+            }
+            if job.is_none() {
+                job = self.start_next(&mut queue, now, &snap);
+            }
+        }
+    }
+
+    /// Starts the next ready incident, or closes it at once when its host is down.
+    fn start_next(&self, queue: &mut Queue, now: u64, snap: &crate::state::State) -> Option<Job> {
+        let hub = &self.hub;
+        while let Some((id, host)) = queue.next_ready(now) {
+            let inc = {
+                let mut st = hub.store();
+                match st.start_incident(id, now) {
+                    Ok(true) => st.incident(id).ok().flatten(),
+                    Ok(false) => None,
+                    Err(e) => {
+                        tracing::error!("caretaker: could not start incident {id}: {e}");
+                        None
+                    }
+                }
+            };
+            let Some(inc) = inc else {
+                // closed elsewhere, or the store failed: nothing to run
+                queue.finish(id);
+                continue;
+            };
+            let down = snap
+                .hosts
+                .iter()
+                .any(|h| h.name == host && h.status == Status::Down);
+            if down {
+                self.close(
+                    id,
+                    &Conclusion {
+                        outcome: Outcome::NeedsYou,
+                        diagnosis: format!(
+                            "{host} is unreachable; nothing to look at until it answers"
+                        ),
+                        recommendation: None,
+                    },
+                );
+                queue.finish(id);
+                hub.refresh_caretaker();
+                continue;
+            }
+            let cfg = hub.config();
+            let system = incident_system(&cfg, now);
+            let brief = incident_brief(&inc, snap, &snap.errors.active);
+            let tool_schemas = schemas(&cfg);
+            let tools = (self.tools)().logging(ActionMode::Auto, Some(id));
+            let gate = HubGate(hub.clone());
+            let model = self.model.clone();
+            let (steps, minutes) = (cfg.caretaker.max_steps, cfg.caretaker.max_minutes);
+            let handle = tokio::spawn(async move {
+                investigate(
+                    &*model,
+                    &tools,
+                    &gate,
+                    &tool_schemas,
+                    system,
+                    brief,
+                    steps,
+                    minutes,
+                )
+                .await
+            });
+            tracing::info!("caretaker: looking into incident {id} on {host}");
+            hub.update(|s| s.caretaker.investigating = Some(host));
+            hub.refresh_caretaker();
+            return Some(Job {
+                id,
+                handle,
+                hub: hub.clone(),
+            });
+        }
+        None
+    }
+
+    /// Closes the incident with its recap; one closed meanwhile (by a restart) is kept.
+    fn close(&self, id: i64, c: &Conclusion) {
+        let now = (self.clock)();
+        let mut st = self.hub.store();
+        let inc = match st.incident(id) {
+            Ok(Some(i)) => i,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("caretaker: could not read incident {id}: {e}");
+                return;
+            }
+        };
+        let actions = st.actions_for(id).unwrap_or_default();
+        let mut done = inc;
+        done.outcome = Some(c.outcome);
+        done.diagnosis = Some(c.diagnosis.clone());
+        done.recommendation = c.recommendation.clone();
+        let recap = recap_text(&done, &actions);
+        match st.close_incident(
+            id,
+            now,
+            c.outcome,
+            &c.diagnosis,
+            c.recommendation.as_deref(),
+            &recap,
+        ) {
+            Ok(true) => {}
+            Ok(false) => tracing::info!("caretaker: incident {id} was already closed"),
+            Err(e) => tracing::error!("caretaker: could not close incident {id}: {e}"),
+        }
+    }
+
+    /// Asks the model service if it is up; the wall changes only when the answer does.
+    async fn check_health(&self, http: &reqwest::Client) {
+        let url = format!(
+            "{}/health",
+            self.hub.config().caretaker.model_url.trim_end_matches('/')
+        );
+        let ok = matches!(http.get(url).send().await, Ok(r) if r.status().is_success());
+        if self.hub.snapshot().caretaker.model_ok != Some(ok) {
+            self.hub.update(|s| s.caretaker.model_ok = Some(ok));
+        }
+    }
+
+    /// Writes the daily summary once per local date, at `daily_recap`.
+    fn daily(&self, now: u64) {
+        let Some(at) = self.hub.config().caretaker.daily_recap_hm() else {
+            return;
+        };
+        let Some(local) = local_time(now) else {
+            return;
+        };
+        // cheap: only a store read when the minute matches
+        if (local.hour, local.minute) != at {
+            return;
+        }
+        let wrote = {
+            let mut st = self.hub.store();
+            let last = st.meta(DAILY_DATE_KEY).ok().flatten();
+            let Some(date) = daily_due(local, at, last.as_deref()) else {
+                return;
+            };
+            let counts = st
+                .outcome_counts(now.saturating_sub(86400))
+                .unwrap_or_default();
+            let waiting = st
+                .waiting_on_owner(now.saturating_sub(7 * 86400))
+                .map(|w| w.len())
+                .unwrap_or(0);
+            st.set_meta(DAILY_KEY, &daily_text(&counts, waiting))
+                .and_then(|()| st.set_meta(DAILY_DATE_KEY, &date))
+        };
+        match wrote {
+            Ok(()) => self.hub.refresh_caretaker(),
+            Err(e) => tracing::error!("caretaker: could not write the daily summary: {e}"),
+        }
+    }
+}
+
+/// The next health check; never, when they are off.
+async fn next_tick(i: &mut Option<tokio::time::Interval>) {
+    match i {
+        Some(i) => {
+            i.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The caretaker's background task, started by `collect::start` when it is enabled.
+pub async fn follow_caretaker(hub: Arc<Hub>) {
+    Runner::new(hub).run().await
+}
+
+/// The wall's daily summary line.
+pub fn daily_text(counts: &BTreeMap<String, u64>, waiting: usize) -> String {
+    let n = |k: Outcome| counts.get(k.as_str()).copied().unwrap_or(0);
+    let (needs, rec, quiet) = (
+        n(Outcome::NeedsYou),
+        n(Outcome::Recommend),
+        n(Outcome::NoAction),
+    );
+    let total = needs + rec + quiet;
+    let mut out = if total == 0 {
+        "Last 24 h: nothing came up.".to_string()
+    } else {
+        let mut parts = Vec::new();
+        if needs > 0 {
+            parts.push(format!("{needs} needs you"));
+        }
+        if rec > 0 {
+            let s = if rec == 1 { "" } else { "s" };
+            parts.push(format!("{rec} suggestion{s}"));
+        }
+        if quiet > 0 {
+            parts.push(format!("{quiet} nothing to do"));
+        }
+        format!("Last 24 h: {total} looked at: {}.", parts.join(", "))
+    };
+    if waiting > 0 {
+        out += &format!(" {waiting} still waiting on you.");
+    }
+    out
+}
+
+/// Local date and time of a unix time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+impl LocalTime {
+    pub fn date(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+/// The local time of `unix`, from the C library (it reads TZ and /etc/localtime).
+pub fn local_time(unix: u64) -> Option<LocalTime> {
+    let t = libc::time_t::try_from(unix).ok()?;
+    // SAFETY: `tm` is plain data that localtime_r fills in; both pointers are valid for
+    // the call, and localtime_r (unlike localtime) keeps no shared buffer.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return None;
+        }
+        tm
+    };
+    Some(LocalTime {
+        year: tm.tm_year + 1900,
+        month: u32::try_from(tm.tm_mon + 1).ok()?,
+        day: u32::try_from(tm.tm_mday).ok()?,
+        hour: u32::try_from(tm.tm_hour).ok()?,
+        minute: u32::try_from(tm.tm_min).ok()?,
+    })
+}
+
+/// The date to write the daily summary for, when it is due now: the time is
+/// `daily_recap` and today has none yet.
+pub fn daily_due(now: LocalTime, at: (u32, u32), last: Option<&str>) -> Option<String> {
+    if (now.hour, now.minute) != at {
+        return None;
+    }
+    let date = now.date();
+    (last != Some(date.as_str())).then_some(date)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caretaker::investigate::NO_CONCLUSION;
+    use crate::caretaker::model::{Message, ModelError, ToolCall, Turn};
+    use crate::caretaker::records::{ActionMode, IncidentState, Outcome};
+    use crate::caretaker::toolbox::OutpostCaller;
+    use crate::checks::CheckResult;
+    use crate::collect::tests::wait_for;
+    use crate::config::{Config, Host};
+    use crate::outpost::protocol::{Request, Response};
+    use crate::remote::RunError;
+    use serde_json::{Value, json};
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use tokio::time::{Instant, sleep};
+
+    struct FakeModel {
+        script: Mutex<VecDeque<Turn>>,
+        calls: Mutex<usize>,
+    }
+
+    impl FakeModel {
+        fn scripted(turns: Vec<Turn>) -> Arc<FakeModel> {
+            Arc::new(FakeModel {
+                script: Mutex::new(turns.into()),
+                calls: Mutex::new(0),
+            })
+        }
+        fn calls(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+
+    impl Model for FakeModel {
+        async fn turn(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _deadline: Instant,
+            _on_text: &mut (dyn FnMut(&str) + Send),
+        ) -> Result<Turn, ModelError> {
+            *self.calls.lock().unwrap() += 1;
+            self.script
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| ModelError::Bad("the script ran out".into()))
+        }
+    }
+
+    struct FakeCaller;
+
+    impl OutpostCaller for FakeCaller {
+        fn call<'a>(
+            &'a self,
+            _host: &'a Host,
+            _cfg: &'a Config,
+            _req: &'a Request,
+        ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+            Box::pin(async { Ok(Response::data(json!({"lines": ["disk full"]}))) })
+        }
+    }
+
+    fn call(id: &str, name: &str, args: Value) -> Turn {
+        Turn {
+            content: String::new(),
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+            }],
+        }
+    }
+
+    fn config(model_url: &str) -> Config {
+        toml::from_str(&format!(
+            "[[host]]\nname = \"nas\"\noutpost = true\n\n[caretaker]\nenabled = true\nmodel_url = \"{model_url}\"\n"
+        ))
+        .unwrap()
+    }
+
+    /// A runner on paused time: its clock moves with tokio's.
+    fn runner(hub: &Arc<Hub>, model: Arc<FakeModel>) -> Runner<FakeModel> {
+        let h = hub.clone();
+        let (unix0, t0) = (now_unix(), Instant::now());
+        Runner::with(hub.clone(), model, move || {
+            HubToolbox::with_caller(h.clone(), Arc::new(FakeCaller))
+        })
+        .clock(move || unix0 + t0.elapsed().as_secs())
+    }
+
+    fn check(name: &str, ok: bool) -> CheckResult {
+        CheckResult {
+            name: name.into(),
+            ok,
+            latency_ms: None,
+            detail: (!ok).then(|| "refused".into()),
+        }
+    }
+
+    fn warn(hub: &Hub) {
+        hub.update(|s| {
+            s.hosts[0].record_checks(vec![check("ping", true), check("tcp 22", false)], 1)
+        });
+    }
+
+    fn down(hub: &Hub) {
+        for _ in 0..hub.config().intervals.down_after {
+            hub.update(|s| s.hosts[0].record_checks(vec![check("ping", false)], 1));
+        }
+    }
+
+    fn incidents(hub: &Hub) -> Vec<crate::caretaker::records::Incident> {
+        hub.store().incidents(0, 100).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runner_investigates_a_new_problem() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::scripted(vec![
+            call("c1", "logs", json!({"host": "nas"})),
+            call(
+                "c2",
+                "conclude",
+                json!({"outcome": "recommend", "diagnosis": "the journal fills /var",
+                       "recommendation": "vacuum the journal"}),
+            ),
+        ]);
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(30)).await;
+        let open = incidents(&hub);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].state, IncidentState::Queued, "still merging");
+        assert_eq!(model.calls(), 0);
+        sleep(Duration::from_secs(35)).await;
+        let s = wait_for(&hub, "a waiting incident", |s| {
+            !s.caretaker.waiting.is_empty()
+        })
+        .await;
+        let line = &s.caretaker.waiting[0];
+        assert!(line.line.starts_with("nas: suggestion — "), "{}", line.line);
+        assert_eq!(line.outcome, "recommend");
+        assert_eq!(s.caretaker.investigating, None);
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.id, line.id);
+        assert_eq!(inc.outcome, Some(Outcome::Recommend));
+        assert_eq!(inc.recommendation.as_deref(), Some("vacuum the journal"));
+        assert!(inc.started_at.is_some());
+        let recap = inc.recap.as_deref().unwrap();
+        assert!(recap.contains("Checked: logs on nas"), "{recap}");
+        let acts = hub.store().actions_for(inc.id).unwrap();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].mode, ActionMode::Auto);
+        assert_eq!(acts[0].incident, Some(inc.id));
+        assert_eq!(acts[0].tool, "logs");
+        assert_eq!(model.calls(), 2);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_triggers_while_settling() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::scripted(vec![]);
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(30)).await;
+        down(&hub);
+        sleep(Duration::from_secs(300)).await;
+        assert!(incidents(&hub).is_empty());
+        assert_eq!(model.calls(), 0);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn host_down_skips_the_model() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::scripted(vec![]);
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(10)).await;
+        down(&hub);
+        sleep(Duration::from_secs(60)).await;
+        let s = wait_for(&hub, "a waiting incident", |s| {
+            !s.caretaker.waiting.is_empty()
+        })
+        .await;
+        assert!(s.caretaker.waiting[0].line.starts_with("nas: needs you — "));
+        let all = incidents(&hub);
+        assert_eq!(all.len(), 1, "the down trigger merged");
+        assert_eq!(all[0].triggers.len(), 2);
+        assert_eq!(all[0].outcome, Some(Outcome::NeedsYou));
+        assert_eq!(
+            all[0].diagnosis.as_deref(),
+            Some("nas is unreachable; nothing to look at until it answers")
+        );
+        assert_ne!(all[0].diagnosis.as_deref(), Some(NO_CONCLUSION));
+        assert_eq!(model.calls(), 0);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn restart_closes_unfinished() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let id = {
+            let mut st = hub.store();
+            let id = st
+                .open_incident("nas", "nas is warn: x", now_unix())
+                .unwrap();
+            st.start_incident(id, now_unix()).unwrap();
+            id
+        };
+        let task = tokio::spawn(follow_caretaker(hub.clone()));
+        let s = wait_for(&hub, "the interrupted incident", |s| {
+            !s.caretaker.waiting.is_empty()
+        })
+        .await;
+        assert_eq!(s.caretaker.waiting[0].id, id);
+        let inc = hub.store().incident(id).unwrap().unwrap();
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
+        task.abort();
+    }
+
+    #[test]
+    fn daily_text_format() {
+        let counts: BTreeMap<String, u64> = [("needs_you", 1), ("recommend", 2), ("no_action", 5)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(
+            daily_text(&counts, 1),
+            "Last 24 h: 8 looked at: 1 needs you, 2 suggestions, 5 nothing to do. 1 still waiting on you."
+        );
+        assert_eq!(
+            daily_text(&BTreeMap::new(), 0),
+            "Last 24 h: nothing came up."
+        );
+        let one: BTreeMap<String, u64> = [("recommend".to_string(), 1)].into_iter().collect();
+        assert_eq!(daily_text(&one, 0), "Last 24 h: 1 looked at: 1 suggestion.");
+    }
+
+    #[test]
+    fn local_time_is_plausible() {
+        let t = local_time(now_unix()).unwrap();
+        assert!(t.hour < 24 && t.minute < 60, "{t:?}");
+        assert!(t.year >= 2024 && (1..=12).contains(&t.month) && (1..=31).contains(&t.day));
+        assert_eq!(t.date().len(), 10);
+    }
+
+    #[test]
+    fn daily_summary_once_per_date() {
+        let at = |hour, minute| LocalTime {
+            year: 2026,
+            month: 12,
+            day: 2,
+            hour,
+            minute,
+        };
+        assert_eq!(
+            daily_due(at(8, 0), (8, 0), None).as_deref(),
+            Some("2026-12-02")
+        );
+        assert_eq!(
+            daily_due(at(8, 0), (8, 0), Some("2026-12-01")).as_deref(),
+            Some("2026-12-02")
+        );
+        assert_eq!(daily_due(at(8, 0), (8, 0), Some("2026-12-02")), None);
+        assert_eq!(daily_due(at(8, 1), (8, 0), None), None);
+        assert_eq!(daily_due(at(7, 59), (8, 0), None), None);
+    }
+
+    #[tokio::test]
+    async fn model_health_sets_model_ok() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    c = l.accept() => {
+                        let Ok((mut c, _)) = c else { return };
+                        let mut buf = [0u8; 1024];
+                        let _ = c.read(&mut buf).await;
+                        let _ = c
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                            .await;
+                    }
+                    _ = &mut stopped => return,
+                }
+            }
+        });
+        let hub = Hub::new(config(&format!("http://{addr}")), false);
+        assert_eq!(hub.snapshot().caretaker.model_ok, None);
+        let h = hub.clone();
+        let task = tokio::spawn(
+            Runner::with(hub.clone(), FakeModel::scripted(vec![]), move || {
+                HubToolbox::with_caller(h.clone(), Arc::new(FakeCaller))
+            })
+            .health_every(Duration::from_millis(50))
+            .run(),
+        );
+        wait_for(&hub, "model ok", |s| s.caretaker.model_ok == Some(true)).await;
+        stop.send(()).unwrap();
+        wait_for(&hub, "model not ok", |s| {
+            s.caretaker.model_ok == Some(false)
+        })
+        .await;
+        task.abort();
+    }
+}
