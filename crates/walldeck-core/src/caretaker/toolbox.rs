@@ -221,6 +221,59 @@ pub struct HubToolbox {
     log: Option<(ActionMode, Option<i64>)>,
 }
 
+/// Text of the action left by a call that was dropped before it finished.
+const CANCELLED: &str = "cancelled: the conversation ended or ran out of time";
+
+/// Writes the call's action exactly once: on `finish`, or on drop if the
+/// call future was cancelled first.
+struct ActionGuard {
+    hub: Arc<Hub>,
+    mode: ActionMode,
+    incident: Option<i64>,
+    tool: String,
+    args: String,
+    /// The machine, once the call has found it.
+    host: std::sync::Mutex<Option<String>>,
+    done: bool,
+}
+
+impl ActionGuard {
+    fn write(&self, host: Option<&str>, ok: bool, result: &str) {
+        let action = NewAction {
+            incident: self.incident,
+            at: now_unix(),
+            mode: self.mode,
+            tool: &self.tool,
+            host,
+            args: &self.args,
+            ok,
+            result,
+        };
+        // short synchronous lock; a write error never fails the tool call
+        if let Err(e) = self.hub.store_lenient().log_action(&action) {
+            tracing::error!("could not record caretaker action {}: {e}", self.tool);
+        }
+    }
+
+    fn finish(mut self, o: &ToolOutcome) {
+        self.done = true;
+        self.write(o.host.as_deref(), o.ok, &o.text);
+    }
+}
+
+impl Drop for ActionGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let host = match self.host.lock() {
+            Ok(h) => h.clone(),
+            Err(e) => e.into_inner().clone(),
+        };
+        self.write(host.as_deref(), false, CANCELLED);
+    }
+}
+
 /// Most characters of a call's arguments kept in its action record.
 const ARGS_LOG_CHARS: usize = 300;
 
@@ -241,30 +294,6 @@ impl HubToolbox {
     pub fn logging(mut self, mode: ActionMode, incident: Option<i64>) -> HubToolbox {
         self.log = Some((mode, incident));
         self
-    }
-
-    fn record(
-        &self,
-        mode: ActionMode,
-        incident: Option<i64>,
-        name: &str,
-        args: &str,
-        o: &ToolOutcome,
-    ) {
-        let action = NewAction {
-            incident,
-            at: now_unix(),
-            mode,
-            tool: name,
-            host: o.host.as_deref(),
-            args: first_chars(args, ARGS_LOG_CHARS),
-            ok: o.ok,
-            result: &o.text,
-        };
-        // short synchronous lock; a write error never fails the tool call
-        if let Err(e) = self.hub.store().log_action(&action) {
-            tracing::error!("could not record caretaker action {name}: {e}");
-        }
     }
 
     /// Hosts and the newest active errors as JSON that fits in one tool result.
@@ -330,7 +359,12 @@ impl HubToolbox {
         render(&errors, &hosts)
     }
 
-    async fn outpost(&self, name: &str, arguments: &str) -> ToolOutcome {
+    async fn outpost(
+        &self,
+        name: &str,
+        arguments: &str,
+        known: &std::sync::Mutex<Option<String>>,
+    ) -> ToolOutcome {
         let outcome = |host: Option<&str>, ok: bool, text: String| {
             ToolOutcome::new(host.map(String::from), ok, text)
         };
@@ -357,6 +391,9 @@ impl HubToolbox {
             );
         };
         let h = Some(host.name.as_str());
+        if let Ok(mut k) = known.lock() {
+            *k = Some(host.name.clone());
+        }
         let mut body = Map::new();
         body.insert("tool".into(), json!(name));
         if !args.is_empty() {
@@ -395,7 +432,12 @@ fn fix_refusal(name: &str) -> String {
 }
 
 impl HubToolbox {
-    async fn run(&self, name: &str, arguments: &str) -> ToolOutcome {
+    async fn run(
+        &self,
+        name: &str,
+        arguments: &str,
+        known: &std::sync::Mutex<Option<String>>,
+    ) -> ToolOutcome {
         if name == STATUS_TOOL {
             return ToolOutcome::new(None, true, self.status());
         }
@@ -414,15 +456,26 @@ impl HubToolbox {
                 format!("unknown tool \"{name}\"; use one of: {}", names.join(", ")),
             );
         }
-        self.outpost(name, arguments).await
+        self.outpost(name, arguments, known).await
     }
 }
 
 impl Toolbox for HubToolbox {
     async fn call(&self, name: &str, arguments: &str) -> ToolOutcome {
-        let outcome = self.run(name, arguments).await;
-        if let Some((mode, incident)) = self.log {
-            self.record(mode, incident, name, arguments, &outcome);
+        let guard = self.log.map(|(mode, incident)| ActionGuard {
+            hub: self.hub.clone(),
+            mode,
+            incident,
+            tool: name.to_string(),
+            args: first_chars(arguments, ARGS_LOG_CHARS).to_string(),
+            host: std::sync::Mutex::new(None),
+            done: false,
+        });
+        let none = std::sync::Mutex::new(None);
+        let known = guard.as_ref().map_or(&none, |g| &g.host);
+        let outcome = self.run(name, arguments, known).await;
+        if let Some(g) = guard {
+            g.finish(&outcome);
         }
         outcome
     }
@@ -650,6 +703,51 @@ mod tests {
         let (hub2, _, plain) = toolbox(false);
         plain.call("homelab_status", "{}").await;
         assert!(hub2.store().chat_actions(0, 10).unwrap().is_empty());
+    }
+
+    struct Hang;
+
+    impl OutpostCaller for Hang {
+        fn call<'a>(
+            &'a self,
+            _host: &'a Host,
+            _cfg: &'a Config,
+            _req: &'a Request,
+        ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok(Response::data(json!({})))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_call_is_logged() {
+        let hub = Hub::new(config(), true);
+        let tb =
+            HubToolbox::with_caller(hub.clone(), Arc::new(Hang)).logging(ActionMode::Chat, None);
+        let r = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            tb.call("overview", r#"{"host":"rhel"}"#),
+        )
+        .await;
+        assert!(r.is_err());
+        let acts = hub.store().chat_actions(0, 10).unwrap();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(!acts[0].ok);
+        assert_eq!(acts[0].tool, "overview");
+        assert_eq!(acts[0].host.as_deref(), Some("rhel"));
+        assert_eq!(acts[0].result, CANCELLED);
+    }
+
+    #[tokio::test]
+    async fn completed_call_logs_once() {
+        let (hub, _, tb) = toolbox(false);
+        let tb = tb.logging(ActionMode::Chat, None);
+        tb.call("overview", r#"{"host":"rhel"}"#).await;
+        let acts = hub.store().chat_actions(0, 10).unwrap();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(acts[0].ok);
     }
 
     #[tokio::test]

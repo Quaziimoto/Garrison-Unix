@@ -98,6 +98,12 @@ impl Hub {
         self.store.lock().unwrap()
     }
 
+    /// Like [`Hub::store`] but never panics: a poisoned lock is used as is.
+    /// For `Drop` paths.
+    pub fn store_lenient(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Store one error and update the wall. `None` if the store failed (logged).
     pub fn record_error(&self, ev: &ErrorEvent) -> Option<Recorded> {
         let r = self.store().record(ev);
