@@ -45,8 +45,8 @@ impl TurnGate for HubGate {
     }
 }
 
-/// The running investigation. Dropping it (config reload, shutdown) stops it; the next
-/// runner's `interrupt_open` closes its incident.
+/// The running investigation. Dropping it (caretaker turned off, shutdown) stops it; the
+/// runner's `interrupt_open` (when turned off, or at the next start) closes its incident.
 struct Job {
     id: i64,
     handle: JoinHandle<Conclusion>,

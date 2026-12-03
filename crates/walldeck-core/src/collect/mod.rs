@@ -82,20 +82,6 @@ pub fn start(hub: &Arc<Hub>) -> Collectors {
             tasks.push(tokio::spawn(deadman::follow_deadman(hub.clone(), url)));
         }
     }
-    if !cfg.caretaker.enabled {
-        // turned off: nothing will finish what was queued or running
-        let closed = hub
-            .store()
-            .interrupt_open(crate::state::now_unix())
-            .unwrap_or_else(|e| {
-                tracing::error!("caretaker: could not close unfinished incidents: {e}");
-                0
-            });
-        if closed > 0 {
-            tracing::info!("caretaker: off, closed {closed} unfinished incidents");
-        }
-        hub.refresh_caretaker();
-    }
     tasks.push(tokio::spawn(maintenance::run(hub.clone())));
     Collectors(tasks)
 }
@@ -174,6 +160,26 @@ pub(crate) mod tests {
         assert!(w.poll().is_none());
         std::fs::write(&p, "[[host]]\nnam = \"a\"\n").unwrap();
         assert!(w.poll().unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn start_leaves_incidents_to_the_runner() {
+        use crate::caretaker::records::IncidentState;
+        let hub = Hub::new(Config::default(), true);
+        let id = {
+            let mut st = hub.store();
+            let id = st.open_incident("nas", "nas is warn: x", 10).unwrap();
+            st.start_incident(id, 11).unwrap();
+            id
+        };
+        let c = start(&hub);
+        let inc = hub.store().incident(id).unwrap().unwrap();
+        assert_eq!(
+            inc.state,
+            IncidentState::Running,
+            "only the runner closes incidents"
+        );
+        drop(c);
     }
 
     pub(crate) async fn wait_for(hub: &Hub, what: &str, ok: impl Fn(&State) -> bool) -> State {
