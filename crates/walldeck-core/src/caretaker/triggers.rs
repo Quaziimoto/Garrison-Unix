@@ -3,9 +3,11 @@
 use crate::errors::Level;
 use crate::errors::store::GroupState;
 use crate::state::{State, Status};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 
 const MESSAGE_CHARS: usize = 200;
+/// Error groups remembered; the oldest-inserted go first.
+const MAX_GROUPS: usize = 5000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
@@ -17,7 +19,9 @@ pub struct Trigger {
 #[derive(Debug, Clone, Default)]
 pub struct Watch {
     hosts: HashMap<String, Status>,
-    groups: HashSet<i64>,
+    /// Every group seen, by id, with the `acked_at` it had.
+    groups: HashMap<i64, Option<u64>>,
+    order: VecDeque<i64>,
 }
 
 fn word(s: Status) -> Option<&'static str> {
@@ -28,21 +32,29 @@ fn word(s: Status) -> Option<&'static str> {
     }
 }
 
-fn new_error_ids(s: &State) -> HashSet<i64> {
-    s.errors
-        .active
-        .iter()
-        .filter(|g| g.state == GroupState::New && matches!(g.level, Level::Critical | Level::Error))
-        .map(|g| g.id)
-        .collect()
-}
-
 impl Watch {
     /// Remember the state as it is; nothing in it triggers.
     pub fn baseline(s: &State) -> Watch {
-        Watch {
-            hosts: s.hosts.iter().map(|h| (h.name.clone(), h.status)).collect(),
-            groups: new_error_ids(s),
+        let mut w = Watch {
+            hosts: HashMap::new(),
+            groups: HashMap::new(),
+            order: VecDeque::new(),
+        };
+        w.remember(s);
+        w
+    }
+
+    fn remember(&mut self, s: &State) {
+        self.hosts = s.hosts.iter().map(|h| (h.name.clone(), h.status)).collect();
+        for g in &s.errors.active {
+            if self.groups.insert(g.id, g.acked_at).is_none() {
+                self.order.push_back(g.id);
+            }
+        }
+        while self.order.len() > MAX_GROUPS {
+            if let Some(old) = self.order.pop_front() {
+                self.groups.remove(&old);
+            }
         }
     }
 
@@ -69,7 +81,7 @@ impl Watch {
         for g in &s.errors.active {
             if g.state == GroupState::New
                 && matches!(g.level, Level::Critical | Level::Error)
-                && !self.groups.contains(&g.id)
+                && self.groups.get(&g.id) != Some(&g.acked_at)
             {
                 let msg: String = g.message.chars().take(MESSAGE_CHARS).collect();
                 out.push(Trigger {
@@ -83,7 +95,7 @@ impl Watch {
                 });
             }
         }
-        *self = Watch::baseline(s);
+        self.remember(s);
         out
     }
 }
@@ -197,10 +209,42 @@ mod tests {
             ],
         ));
         assert_eq!(texts(t), ["critical on nas from nginx.service: boom"]);
-        // Left the active new set (seen), then came back: reopened.
-        w.diff(&state(vec![], vec![g(1, Level::Error, GroupState::Seen)]));
+        // Acknowledged, then reopened (ack cleared): triggers again.
+        let mut seen = g(1, Level::Error, GroupState::Seen);
+        seen.acked_at = Some(5);
+        w.diff(&state(vec![], vec![seen]));
         let t = w.diff(&state(vec![], vec![g(1, Level::Error, GroupState::New)]));
         assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn group_returning_from_view_cap_does_not_retrigger() {
+        let mut w = Watch::baseline(&state(vec![], vec![]));
+        let g = group(1, Level::Error, GroupState::New, "boom");
+        assert_eq!(w.diff(&state(vec![], vec![g.clone()])).len(), 1);
+        assert!(w.diff(&state(vec![], vec![])).is_empty());
+        assert!(w.diff(&state(vec![], vec![g])).is_empty());
+    }
+
+    #[test]
+    fn acknowledged_group_that_comes_back_triggers() {
+        let g = group(1, Level::Error, GroupState::New, "boom");
+        let mut w = Watch::baseline(&state(vec![], vec![g.clone()]));
+        w.diff(&state(vec![], vec![]));
+        let mut back = g;
+        back.acked_at = Some(99);
+        assert_eq!(w.diff(&state(vec![], vec![back])).len(), 1);
+    }
+
+    #[test]
+    fn memory_is_bounded() {
+        let mut w = Watch::baseline(&state(vec![], vec![]));
+        let gs = (0..5100)
+            .map(|i| group(i, Level::Warning, GroupState::New, "x"))
+            .collect();
+        w.diff(&state(vec![], gs));
+        assert_eq!(w.groups.len(), MAX_GROUPS);
+        assert!(!w.groups.contains_key(&0));
     }
 
     #[test]
