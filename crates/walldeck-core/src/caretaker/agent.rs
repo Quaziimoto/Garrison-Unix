@@ -9,8 +9,9 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::caretaker::model::Role;
 use crate::caretaker::model::{Message, Model, ModelError, ToolCall, Turn};
-use crate::caretaker::toolbox::{ToolOutcome, Toolbox};
+use crate::caretaker::toolbox::{CUT_MARK, TOOL_RESULT_CHARS, ToolOutcome, Toolbox, cap_to};
 use crate::config::Caretaker;
 
 /// Added before the last turn once the model has used all its tool calls. Sent as a
@@ -22,6 +23,21 @@ pub const OUT_OF_TIME: &str = "the caretaker ran out of time before finishing";
 
 /// Sent before `Done` when the model never said anything.
 pub const NO_ANSWER: &str = "I couldn't put an answer together. Try asking more specifically.";
+
+/// Most characters of system, history, tool calls and tool results sent to the model.
+/// At about 3 characters a token, with ~1k tokens of tool schemas and 1024 kept for the
+/// answer, this fits llama-server's 8192-token context.
+pub const PROMPT_CHAR_BUDGET: usize = 18_000;
+
+/// Most characters of chat history kept; older messages are dropped first.
+pub const HISTORY_CHAR_BUDGET: usize = 8_000;
+
+/// Below this much room, tool calls are skipped and the model must answer. The same amount
+/// is held back from tool results for the tool-call messages and skip notes that follow.
+const MIN_ROOM: usize = 300;
+
+/// The result of a tool call skipped for lack of room.
+pub const SKIPPED: &str = "skipped: no room left, answer with what you have";
 
 /// How far one conversation may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,12 +102,14 @@ async fn chat(
     }
     let mut messages = Vec::with_capacity(history.len() + 1);
     messages.push(Message::system(system));
-    messages.extend(history);
+    messages.extend(trim_history(history));
+    // characters sent to the model so far, kept within PROMPT_CHAR_BUDGET
+    let mut used: usize = messages.iter().map(chars).sum();
     let mut steps: u32 = 0;
     // whether any answer text reached the client, so it never ends with nothing
     let mut said = false;
     loop {
-        let last = steps >= limits.max_steps;
+        let last = steps >= limits.max_steps || room(used) < MIN_ROOM;
         if last {
             messages.push(Message::user(FINAL_NOTE));
         }
@@ -119,8 +137,8 @@ async fn chat(
 
         // run the calls that fit in the step limit; only those go into the history,
         // so every call the model sees has its result
-        let room = (limits.max_steps - steps) as usize;
-        let mut calls: Vec<ToolCall> = turn.tool_calls.into_iter().take(room).collect();
+        let steps_left = (limits.max_steps - steps) as usize;
+        let mut calls: Vec<ToolCall> = turn.tool_calls.into_iter().take(steps_left).collect();
         for c in &mut calls {
             steps += 1;
             if c.id.is_empty() {
@@ -129,8 +147,17 @@ async fn chat(
         }
         let mut assistant = Message::assistant(turn.content);
         assistant.tool_calls = calls.clone();
+        used += chars(&assistant);
         messages.push(assistant);
         for c in calls {
+            let left = room(used);
+            if left < MIN_ROOM {
+                // still answered, so every call the model sees has its result
+                let skipped = Message::tool_result(c.id, SKIPPED);
+                used += chars(&skipped);
+                messages.push(skipped);
+                continue;
+            }
             let outcome: ToolOutcome = tokio::select! {
                 o = tools.call(&c.name, &c.arguments) => o,
                 _ = events.closed() => return Err(Gone),
@@ -147,9 +174,40 @@ async fn chat(
                 },
             )
             .await?;
-            messages.push(Message::tool_result(c.id, outcome.text));
+            let fit = TOOL_RESULT_CHARS.min(left - CUT_MARK.chars().count());
+            let result = Message::tool_result(c.id, cap_to(outcome.text, fit));
+            used += chars(&result);
+            messages.push(result);
         }
     }
+}
+
+/// Room left for tool results, after holding back [`MIN_ROOM`].
+fn room(used: usize) -> usize {
+    PROMPT_CHAR_BUDGET.saturating_sub(used + MIN_ROOM)
+}
+
+/// The characters of a message that count against the budget.
+fn chars(m: &Message) -> usize {
+    m.content.chars().count()
+        + m.tool_calls
+            .iter()
+            .map(|c| c.id.chars().count() + c.name.chars().count() + c.arguments.chars().count())
+            .sum::<usize>()
+}
+
+/// Drops the oldest messages until the history fits [`HISTORY_CHAR_BUDGET`] and starts
+/// with a user message. The newest message is always kept.
+fn trim_history(history: Vec<Message>) -> Vec<Message> {
+    let mut total: usize = history.iter().map(chars).sum();
+    let mut start = 0;
+    while start + 1 < history.len()
+        && (total > HISTORY_CHAR_BUDGET || history[start].role != Role::User)
+    {
+        total -= chars(&history[start]);
+        start += 1;
+    }
+    history.into_iter().skip(start).collect()
 }
 
 async fn send(events: &mpsc::Sender<ChatEvent>, e: ChatEvent) -> Result<(), Gone> {
@@ -194,7 +252,6 @@ async fn model_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::caretaker::model::Role;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -530,6 +587,134 @@ mod tests {
                 "the caretaker ran out of time before finishing".into()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn history_is_trimmed_to_budget() {
+        // oldest first: assistant, user, ..., user (the newest)
+        let history: Vec<Message> = (0..12)
+            .map(|i| {
+                let text = format!("{i:02}{}", "x".repeat(2998));
+                if i % 2 == 0 {
+                    Message::assistant(text)
+                } else {
+                    Message::user(text)
+                }
+            })
+            .collect();
+        let newest = history.last().unwrap().clone();
+        let model = FakeModel::scripted(vec![Ok(answer("ok"))]);
+        let (tx, _rx) = mpsc::channel(64);
+        let schemas = schema();
+        run_chat(
+            &model,
+            &FakeTools,
+            &schemas,
+            "SYS".into(),
+            history,
+            limits(8),
+            &tx,
+        )
+        .await;
+        let calls = model.calls();
+        let seen = &calls[0].0[1..];
+        assert!(seen.iter().map(chars).sum::<usize>() <= HISTORY_CHAR_BUDGET);
+        assert_eq!(seen[0].role, Role::User);
+        assert_eq!(seen.last(), Some(&newest));
+    }
+
+    struct BigTools;
+
+    impl Toolbox for BigTools {
+        async fn call(&self, _name: &str, _arguments: &str) -> ToolOutcome {
+            ToolOutcome {
+                host: Some("rhel".into()),
+                text: "y".repeat(TOOL_RESULT_CHARS),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_output_stays_within_prompt_budget() {
+        let mut model = FakeModel::scripted(Vec::new());
+        model.fallback = Box::new(|tools| {
+            Ok(if tools.is_empty() {
+                answer("done")
+            } else {
+                call("c", "overview")
+            })
+        });
+        let (tx, mut rx) = mpsc::channel(64);
+        let schemas = schema();
+        run_chat(
+            &model,
+            &BigTools,
+            &schemas,
+            "S".repeat(3000),
+            vec![Message::user("q".repeat(4000))],
+            limits(8),
+            &tx,
+        )
+        .await;
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(e) = rx.recv().await {
+            events.push(e);
+        }
+        let calls = model.calls();
+        for (msgs, _) in &calls {
+            let total: usize = msgs.iter().map(chars).sum();
+            assert!(total <= PROMPT_CHAR_BUDGET + FINAL_NOTE.len(), "{total}");
+        }
+        let (msgs, tools) = calls.last().unwrap();
+        assert!(tools.is_empty(), "a final no-tools turn happened");
+        assert_eq!(msgs.last(), Some(&Message::user(FINAL_NOTE)));
+        // the budget ended it, not the step limit, and some result was cut to fit
+        let ran = events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::Tool { .. }))
+            .count();
+        assert!(ran < 8, "{ran}");
+        assert!(msgs.iter().any(|m| m.content.ends_with(CUT_MARK)));
+        assert_eq!(events.last(), Some(&ChatEvent::Done));
+    }
+
+    #[tokio::test]
+    async fn calls_without_room_are_skipped_but_answered() {
+        // one turn asks for many calls; those past the budget get the skip note
+        let mut turn = Turn::default();
+        for i in 0..8 {
+            turn.tool_calls
+                .extend(call(&format!("c{i}"), "overview").tool_calls);
+        }
+        let model = FakeModel::scripted(vec![Ok(turn), Ok(answer("done"))]);
+        let (tx, mut rx) = mpsc::channel(64);
+        let schemas = schema();
+        run_chat(
+            &model,
+            &BigTools,
+            &schemas,
+            "SYS".into(),
+            vec![Message::user("q")],
+            limits(8),
+            &tx,
+        )
+        .await;
+        drop(tx);
+        let mut ran = 0;
+        while let Some(e) = rx.recv().await {
+            ran += usize::from(matches!(e, ChatEvent::Tool { .. }));
+        }
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2);
+        let (msgs, tools) = &calls[1];
+        assert!(tools.is_empty(), "the next turn is the final one");
+        let results: Vec<_> = msgs.iter().filter(|m| m.role == Role::Tool).collect();
+        assert_eq!(results.len(), 8, "every call has a result");
+        let skipped = results.iter().filter(|m| m.content == SKIPPED).count();
+        assert!(skipped > 0);
+        assert_eq!(ran + skipped, 8);
+        assert_eq!(SKIPPED, "skipped: no room left, answer with what you have");
     }
 
     #[tokio::test]

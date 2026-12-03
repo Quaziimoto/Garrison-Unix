@@ -48,14 +48,22 @@ const STATUS_MESSAGE_CHARS: usize = 200;
 /// Most characters of a host's reason when `homelab_status` is still too long.
 const STATUS_SHORT_REASON_CHARS: usize = 80;
 
+/// Marks a result that was cut short.
+pub const CUT_MARK: &str = "…(cut)";
+
 /// Keep at most [`TOOL_RESULT_CHARS`] characters, marking a cut with `…(cut)`.
 pub fn cap(s: String) -> String {
-    match s.char_indices().nth(TOOL_RESULT_CHARS) {
+    cap_to(s, TOOL_RESULT_CHARS)
+}
+
+/// Keep at most `n` characters, marking a cut with `…(cut)`.
+pub fn cap_to(s: String, n: usize) -> String {
+    match s.char_indices().nth(n) {
         None => s,
         Some((at, _)) => {
             let mut s = s;
             s.truncate(at);
-            s.push_str("…(cut)");
+            s.push_str(CUT_MARK);
             s
         }
     }
