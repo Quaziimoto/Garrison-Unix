@@ -36,7 +36,7 @@ pub const HISTORY_CHAR_BUDGET: usize = 8_000;
 
 /// Below this much room, tool calls are skipped and the model must answer. The same amount
 /// is held back from tool results for the tool-call messages and skip notes that follow.
-const MIN_ROOM: usize = 300;
+pub(crate) const MIN_ROOM: usize = 300;
 
 /// The result of a tool call skipped for lack of room.
 pub const SKIPPED: &str = "skipped: no room left, answer with what you have";
@@ -139,14 +139,7 @@ async fn chat(
 
         // run the calls that fit in the step limit; only those go into the history,
         // so every call the model sees has its result
-        let steps_left = (limits.max_steps - steps) as usize;
-        let mut calls: Vec<ToolCall> = turn.tool_calls.into_iter().take(steps_left).collect();
-        for c in &mut calls {
-            steps += 1;
-            if c.id.is_empty() {
-                c.id = format!("call_{steps}");
-            }
-        }
+        let calls = take_calls(turn.tool_calls, &mut steps, limits.max_steps);
         let mut assistant = Message::assistant(turn.content);
         assistant.tool_calls = calls.clone();
         used += chars(&assistant);
@@ -179,21 +172,40 @@ async fn chat(
                 )
                 .await?;
             }
-            let fit = TOOL_RESULT_CHARS.min(left - CUT_MARK.chars().count());
-            let result = Message::tool_result(c.id, cap_to(outcome.text, fit));
+            let result = fit_result(c.id, outcome.text, left);
             used += chars(&result);
             messages.push(result);
         }
     }
 }
 
+/// Keeps the calls that fit in the step limit, counting each one as a step and making
+/// up an id (`call_<step>`) where the model gave none.
+pub(crate) fn take_calls(calls: Vec<ToolCall>, steps: &mut u32, max_steps: u32) -> Vec<ToolCall> {
+    let steps_left = max_steps.saturating_sub(*steps) as usize;
+    let mut calls: Vec<ToolCall> = calls.into_iter().take(steps_left).collect();
+    for c in &mut calls {
+        *steps += 1;
+        if c.id.is_empty() {
+            c.id = format!("call_{steps}");
+        }
+    }
+    calls
+}
+
+/// A tool result cut to fit `left` characters of room (at least [`MIN_ROOM`]).
+pub(crate) fn fit_result(id: String, text: String, left: usize) -> Message {
+    let fit = TOOL_RESULT_CHARS.min(left - CUT_MARK.chars().count());
+    Message::tool_result(id, cap_to(text, fit))
+}
+
 /// Room left for tool results, after holding back [`MIN_ROOM`].
-fn room(used: usize) -> usize {
+pub(crate) fn room(used: usize) -> usize {
     PROMPT_CHAR_BUDGET.saturating_sub(used + MIN_ROOM)
 }
 
 /// The characters of a message that count against the budget.
-fn chars(m: &Message) -> usize {
+pub(crate) fn chars(m: &Message) -> usize {
     m.content.chars().count()
         + m.tool_calls
             .iter()
