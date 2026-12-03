@@ -280,7 +280,7 @@ impl Hub {
     pub fn refresh_caretaker(&self) {
         let now = now_unix();
         let week = now.saturating_sub(CARETAKER_DAYS * 86400);
-        let (waiting, recent, quiet, daily) = {
+        let (waiting, waiting_total, recent, quiet, daily) = {
             let st = self.store();
             let all_waiting = st.waiting_on_owner(week).unwrap_or_default();
             let waiting: Vec<IncidentLine> = all_waiting
@@ -307,11 +307,12 @@ impl Hub {
                 .copied()
                 .unwrap_or(0);
             let daily = st.meta(DAILY_KEY).ok().flatten();
-            (waiting, recent, quiet, daily)
+            (waiting, all_waiting.len() as u64, recent, quiet, daily)
         };
         self.update(|s| {
             let v = &mut s.caretaker;
             v.waiting = waiting;
+            v.waiting_total = waiting_total;
             v.recent = recent;
             v.quiet_24h = quiet;
             v.daily = daily;
@@ -454,6 +455,7 @@ mod tests {
         hub.refresh_caretaker();
         let v = hub.snapshot().caretaker;
         assert_eq!(v.waiting.len(), 5);
+        assert_eq!(v.waiting_total, 7, "the wall still knows how many");
         let r: Vec<i64> = v.recent.iter().map(|l| l.id).collect();
         assert_eq!(r, [ids[3]], "only incidents marked done");
         assert_eq!(v.quiet_24h, 1);

@@ -327,7 +327,7 @@ function caretakerPanel() {
     row.append(body);
     list.append(row);
   }
-  if (m.more && !view.compact) list.append(el("div", "err-more", `+${m.more} more`));
+  if (m.more && !view.compact) list.append(el("div", "err-more", `+${m.more} more waiting · walldeck incidents`));
   p.append(list);
   for (const text of view.footers) p.append(el("div", "err-foot", text));
   return p;

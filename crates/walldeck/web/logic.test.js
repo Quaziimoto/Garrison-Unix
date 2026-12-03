@@ -446,10 +446,18 @@ test("caretakerModel respects maxRows, waiting first", () => {
   const mk = (id, outcome, at) => ({ id, host: "h", outcome, at, line: `h: x ${id}` });
   const c = { ...careBase, waiting: [mk(1, "needs_you", 990), mk(2, "recommend", 980), mk(3, "recommend", 970)], recent: [mk(4, "recommend", 900), mk(5, "recommend", 800)] };
   let m = WD.caretakerModel(careState(c), 1000, 2);
-  assert.deepEqual([m.waiting.map((r) => r.id), m.recent.map((r) => r.id), m.more], [[1, 2], [], 3]);
+  assert.deepEqual([m.waiting.map((r) => r.id), m.recent.map((r) => r.id), m.more], [[1, 2], [], 1]);
+  // only waiting items count as more: handled ones that don't fit are just older news
   m = WD.caretakerModel(careState({ ...c, waiting: [c.waiting[0]] }), 1000, 2);
-  assert.deepEqual([m.waiting.map((r) => r.id), m.recent.map((r) => r.id), m.more], [[1], [4], 1]);
+  assert.deepEqual([m.waiting.map((r) => r.id), m.recent.map((r) => r.id), m.more], [[1], [4], 0]);
   assert.equal(WD.caretakerModel(careState(c), 1000).more, 0);
+});
+
+test("caretakerModel counts waiting items the server didn't send", () => {
+  const mk = (id) => ({ id, host: "h", outcome: "needs_you", at: 990, line: `h: x ${id}` });
+  const c = { ...careBase, waiting: [1, 2, 3, 4, 5].map(mk), waiting_total: 30 };
+  assert.equal(WD.caretakerModel(careState(c), 1000).more, 25);
+  assert.equal(WD.caretakerModel(careState(c), 1000, 2).more, 28);
 });
 
 test("caretakerModel shows only the diagnosis part of the recap line", () => {
@@ -463,7 +471,7 @@ test("caretakerView folds the extras into the aside and one footer when stacked"
   const m = { investigating: null, offline: true, more: 3, quiet: "5 routine checks, nothing to do", daily: "Last 24 h: calm" };
   const v = WD.caretakerView(m, true);
   assert.equal(v.compact, true);
-  assert.deepEqual(v.aside, { text: "model offline · +3 more", warn: true });
+  assert.deepEqual(v.aside, { text: "model offline · +3 more waiting", warn: true });
   assert.deepEqual(v.footers, ["5 routine checks, nothing to do · Last 24 h: calm"]);
   const w = WD.caretakerView(m, false);
   assert.deepEqual(w.aside, { text: "model offline", warn: true });

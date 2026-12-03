@@ -203,7 +203,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                     });
                     self.close(id, &c);
                     if let Some(a) = on.as_mut() {
-                        a.queue.finish(id);
+                        a.queue.finish(id, (self.clock)());
                     }
                     hub.refresh_caretaker();
                     continue;
@@ -291,7 +291,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             };
             let Some(inc) = inc else {
                 // closed elsewhere, or the store failed: nothing to run
-                queue.finish(id);
+                queue.finish(id, now);
                 continue;
             };
             let down = snap
@@ -309,7 +309,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                         recommendation: None,
                     },
                 );
-                queue.finish(id);
+                queue.finish(id, now);
                 hub.refresh_caretaker();
                 continue;
             }

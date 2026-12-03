@@ -303,7 +303,7 @@
     return state.display.panels.filter((p) => IMPLEMENTED.includes(p) && (p !== "caretaker" || on));
   }
 
-  const OUTCOME_WORD = { needs_you: "needs you", recommend: "suggestion", no_action: "no action" };
+  const OUTCOME_WORD = { needs_you: "needs you", recommend: "suggestion", no_action: "nothing to do" };
   const OUTCOME_TAG = { needs_you: "needs you", recommend: "suggestion" };
 
   /** A recap's first line is "{host}: {word} — {diagnosis}"; the row shows host and tag itself. */
@@ -338,7 +338,9 @@
     // waiting rows come first; recent ones fill what's left
     const waiting = allWaiting.slice(0, maxRows);
     const recent = allRecent.slice(0, Math.max(0, maxRows - waiting.length));
-    const more = allWaiting.length + allRecent.length - waiting.length - recent.length;
+    // "more" counts only what waits on a person, including what the server didn't send
+    const waitingTotal = Math.max(c.waiting_total || 0, allWaiting.length);
+    const more = waitingTotal - waiting.length;
     const n = c.quiet_24h || 0;
     return {
       show: true,
@@ -358,7 +360,7 @@
    */
   function caretakerView(m, compact) {
     const status = m.investigating ? `looking at ${m.investigating}…` : m.offline ? "model offline" : "";
-    const more = compact && m.more ? `+${m.more} more` : "";
+    const more = compact && m.more ? `+${m.more} more waiting` : "";
     const aside = { text: [status, more].filter(Boolean).join(" · "), warn: !m.investigating && m.offline };
     const lines = [m.quiet, m.daily].filter(Boolean);
     return { compact, aside, footers: compact ? (lines.length ? [lines.join(" · ")] : []) : lines };

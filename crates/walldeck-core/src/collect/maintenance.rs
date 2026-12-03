@@ -80,6 +80,8 @@ pub async fn run(hub: Arc<Hub>) {
                 Ok(_) => {}
                 Err(e) => tracing::error!("caretaker prune: {e}"),
             }
+            // the wall's 24 h counts and 7-day lists age even when nothing happens
+            hub.refresh_caretaker();
         }
         maybe_backup(&hub, &cfg, now);
         hub.refresh_errors();

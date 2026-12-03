@@ -359,7 +359,11 @@ critical appears. For the first two minutes after walldeck starts it only learns
 normal, so a problem that was already there does not open one.
 
 - Triggers for the same host within 60 seconds are one incident, and an open incident
-  absorbs later triggers for its host.
+  absorbs later triggers for its host. For 15 minutes after an incident closes, new
+  triggers for that host are added to it without another look, so a flapping host or a
+  storm of failures makes one item per host, not dozens.
+- When more than 10 incidents are open at once, the rest are closed as "needs you" without
+  a look.
 - Incidents are looked into one at a time, in the order they opened. Each gets at most
   `max_steps` tool calls and `max_minutes` of model time, then the model must conclude.
   A chat question always gets the model before the next investigation step.
@@ -385,7 +389,7 @@ walldeck incident-done ID          # mark an incident dealt with; it leaves the 
 ```
 
 `daily_recap` (default `08:00`, in the Pi's local time) sets when the daily summary line
-is written; a value that is not `HH:MM` turns it off. Recaps are built from the recorded tool calls, not
+is written; a value that is not `HH:MM` is a config error, like any other bad setting. Recaps are built from the recorded tool calls, not
 from what the model remembers; the model writes only the diagnosis and the suggestion
 (each at most 300 characters). Incident and tool-call records are kept 90 days.
 

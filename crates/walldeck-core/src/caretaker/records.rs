@@ -190,11 +190,27 @@ impl Store {
     }
 
     /// Keeps the first 10 triggers; the rest are counted in a last `…and N more` entry.
+    /// Adds a trigger to an incident that is still queued or running.
     pub fn add_trigger(&mut self, id: i64, trigger: &str) -> rusqlite::Result<bool> {
+        self.push_trigger(id, trigger, true)
+    }
+
+    /// Adds a trigger to an incident even when it is closed: its record of
+    /// what happened next, without another look.
+    pub fn add_late_trigger(&mut self, id: i64, trigger: &str) -> rusqlite::Result<bool> {
+        self.push_trigger(id, trigger, false)
+    }
+
+    fn push_trigger(&mut self, id: i64, trigger: &str, open_only: bool) -> rusqlite::Result<bool> {
+        let open = if open_only {
+            " AND state != 'closed'"
+        } else {
+            ""
+        };
         let Some(stored) = self
             .db
             .query_row(
-                "SELECT triggers FROM incidents WHERE id = ?1 AND state != 'closed'",
+                &format!("SELECT triggers FROM incidents WHERE id = ?1{open}"),
                 [id],
                 |r| r.get::<_, String>(0),
             )
@@ -214,7 +230,7 @@ impl Store {
             None => list.push("…and 1 more".to_string()),
         }
         let n = self.db.execute(
-            "UPDATE incidents SET triggers = ?2 WHERE id = ?1 AND state != 'closed'",
+            &format!("UPDATE incidents SET triggers = ?2 WHERE id = ?1{open}"),
             params![id, serde_json::to_string(&list).unwrap()],
         )? > 0;
         Ok(n)

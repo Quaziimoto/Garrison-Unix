@@ -264,6 +264,8 @@ pub struct CaretakerView {
     pub investigating: Option<String>,
     /// Suggestions and requests not yet marked done, newest first, at most 5.
     pub waiting: Vec<IncidentLine>,
+    /// How many are waiting in all; `waiting` lists only the newest.
+    pub waiting_total: u64,
     /// Recent suggestions and requests not in `waiting`, newest first, at most 5.
     pub recent: Vec<IncidentLine>,
     /// Incidents closed with nothing to do in the last 24 h.
