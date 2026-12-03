@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The caretaker's tools: Garrix's own state and read-only outpost requests.
+//! The caretaker's tools: Garrix's own state, read-only outpost requests and, when
+//! `[caretaker] fixes` is on, the four fix tools.
 //!
-//! Read-only: the four fix tools are never offered to the model, and a call to
-//! one by name is refused here before anything is sent.
+//! With fixes off, no fix tool is offered to the model and a call to one by name is
+//! refused here before anything is sent. With fixes on, Garrix still refuses a
+//! `start_job` for a unit that is not a check-in's job on that machine, and a
+//! background fix repeated too often (the repeat guard).
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -13,7 +16,7 @@ use crate::caretaker::records::{ActionMode, NewAction};
 use crate::config::{Config, Host};
 use crate::hub::Hub;
 use crate::outpost::client;
-use crate::outpost::protocol::{Request, Response, parse_request};
+use crate::outpost::protocol::{Request, Response, parse_request, unit_name};
 use crate::remote::RunError;
 use crate::state::now_unix;
 
@@ -30,13 +33,31 @@ pub const READ_TOOLS: [&str; 6] = [
     "cleanup_estimate",
 ];
 
-/// The outpost tools that change things; refused by name.
-const FIX_TOOLS: [&str; 4] = [
+/// The outpost tools that change things. Offered, and run, only when fixes are on.
+pub const FIX_TOOLS: [&str; 4] = [
     "restart_unit",
     "vacuum_journal",
     "clean_package_cache",
     "start_job",
 ];
+
+/// Successful background fixes of one kind (tool, host and unit) allowed in
+/// [`REPEAT_WINDOW_SECS`]; the next is refused.
+pub const REPEAT_LIMIT: u32 = 3;
+
+/// The repeat guard's window: 24 hours.
+pub const REPEAT_WINDOW_SECS: u64 = 86_400;
+
+/// Why a fix is refused while `[caretaker] fixes` is off.
+const FIXES_OFF: &str = "fixes are turned off";
+
+/// Why the repeat guard refuses a fix.
+const REPEATED: &str = "already fixed 3 times in 24 h; this needs the owner";
+
+/// Whether `name` is one of the four fix tools.
+pub fn is_fix_tool(name: &str) -> bool {
+    FIX_TOOLS.contains(&name)
+}
 
 /// Garrix's own summary of every machine and its active errors.
 const STATUS_TOOL: &str = "homelab_status";
@@ -107,8 +128,8 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
-/// OpenAI function-tool schemas for the read-only tools. Outpost tools are
-/// offered only when some host has an outpost.
+/// OpenAI function-tool schemas. Outpost tools are offered only when some host has an
+/// outpost; the fix tools only when, in addition, `[caretaker] fixes` is on.
 pub fn schemas(cfg: &Config) -> Vec<Value> {
     let mut out = vec![tool(
         STATUS_TOOL,
@@ -156,6 +177,36 @@ pub fn schemas(cfg: &Config) -> Vec<Value> {
                 "The biggest directories under one mount point."
             }
             _ => "How much space the journal and package caches could free.",
+        };
+        out.push(tool(name, description, Value::Object(props), &required));
+    }
+    if !cfg.caretaker.fixes {
+        return out;
+    }
+    for name in FIX_TOOLS {
+        let mut props = Map::new();
+        props.insert("host".into(), host.clone());
+        let mut required = vec!["host"];
+        let description = match name {
+            "restart_unit" => {
+                props.insert("unit".into(), unit.clone());
+                required.push("unit");
+                "Restart one systemd service that failed or hangs. Changes the machine."
+            }
+            "vacuum_journal" => {
+                "Shrink the systemd journal to free disk space. Changes the machine."
+            }
+            "clean_package_cache" => {
+                "Empty the package manager's cache to free disk space. Changes the machine."
+            }
+            _ => {
+                props.insert(
+                    "unit".into(),
+                    json!({"type": "string", "description": "The unit of a check-in on that machine, e.g. backup."}),
+                );
+                required.push("unit");
+                "Run a check-in's job now, e.g. a backup that missed its time. Changes the machine."
+            }
         };
         out.push(tool(name, description, Value::Object(props), &required));
     }
@@ -430,6 +481,7 @@ impl HubToolbox {
 
     async fn outpost(
         &self,
+        cfg: &Config,
         name: &str,
         arguments: &str,
         known: &std::sync::Mutex<Option<String>>,
@@ -440,14 +492,13 @@ impl HubToolbox {
         let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(arguments) else {
             return outcome(None, false, "arguments must be a JSON object".into());
         };
-        let cfg = self.hub.config();
         let wanted = match args.remove("host") {
             Some(Value::String(h)) => h,
             Some(other) => other.to_string(),
             None => String::new(),
         };
         let Some(host) = cfg.hosts.iter().find(|h| h.outpost && h.name == wanted) else {
-            let hosts = outpost_hosts(&cfg);
+            let hosts = outpost_hosts(cfg);
             let hosts = if hosts.is_empty() {
                 "none".to_string()
             } else {
@@ -473,10 +524,12 @@ impl HubToolbox {
             Ok(r) => r,
             Err(r) => return outcome(h, false, format!("bad arguments: {r}")),
         };
-        if req.is_fix() {
-            return outcome(h, false, fix_refusal(req.name()));
+        if req.is_fix()
+            && let Some(why) = self.fix_refusal(cfg, host, &req)
+        {
+            return outcome(h, false, format!("refused: {why}"));
         }
-        let (ok, text) = match self.caller.call(host, &cfg, &req).await {
+        let (ok, text) = match self.caller.call(host, cfg, &req).await {
             Err(e) => (false, format!("could not reach {}: {e}", host.name)),
             Ok(resp) if resp.ok => (true, resp.data.unwrap_or(Value::Null).to_string()),
             Ok(Response {
@@ -496,11 +549,45 @@ impl HubToolbox {
     }
 }
 
-fn fix_refusal(name: &str) -> String {
-    format!("\"{name}\" changes things and is not available yet")
-}
-
 impl HubToolbox {
+    /// Why Garrix refuses this fix on `host`, after the switch was checked: a
+    /// `start_job` for a unit that is not a check-in's job there, or a background fix
+    /// already made [`REPEAT_LIMIT`] times in [`REPEAT_WINDOW_SECS`].
+    fn fix_refusal(&self, cfg: &Config, host: &Host, req: &Request) -> Option<String> {
+        let unit = match req {
+            Request::RestartUnit { unit } | Request::StartJob { unit } => Some(unit.as_str()),
+            _ => None,
+        };
+        if let (Request::StartJob { .. }, Some(unit)) = (req, unit) {
+            let listed = cfg.checkins.iter().any(|c| {
+                c.host.as_deref() == Some(host.name.as_str())
+                    && c.unit.as_deref().and_then(|u| unit_name(u).ok()).as_deref() == Some(unit)
+            });
+            if !listed {
+                return Some(format!(
+                    "{unit} is not the job of a check-in on {}",
+                    host.name
+                ));
+            }
+        }
+        if !matches!(self.log, Some((ActionMode::Auto, _))) {
+            // chat fixes are the owner's: neither counted nor refused by the guard
+            return None;
+        }
+        let since = now_unix().saturating_sub(REPEAT_WINDOW_SECS);
+        // a short synchronous lock, released before anything is sent
+        let count = self
+            .hub
+            .store_lenient()
+            .fix_count(&host.name, req.name(), unit, since);
+        match count {
+            Ok(n) if n >= REPEAT_LIMIT => Some(REPEATED.into()),
+            Ok(_) => None,
+            // when Garrix cannot tell, it does not fix
+            Err(e) => Some(format!("could not check earlier fixes: {e}")),
+        }
+    }
+
     async fn run(
         &self,
         name: &str,
@@ -510,11 +597,12 @@ impl HubToolbox {
         if name == STATUS_TOOL {
             return ToolOutcome::new(None, true, self.status());
         }
-        if FIX_TOOLS.contains(&name) {
-            return ToolOutcome::new(None, false, fix_refusal(name));
+        // read each call, so turning fixes off takes effect at once
+        let cfg = self.hub.config();
+        if is_fix_tool(name) && !cfg.caretaker.fixes {
+            return ToolOutcome::new(None, false, format!("refused: {FIXES_OFF}"));
         }
-        if !READ_TOOLS.contains(&name) {
-            let cfg = self.hub.config();
+        if !READ_TOOLS.contains(&name) && !is_fix_tool(name) {
             let names: Vec<String> = schemas(&cfg)
                 .iter()
                 .filter_map(|t| t["function"]["name"].as_str().map(String::from))
@@ -525,8 +613,15 @@ impl HubToolbox {
                 format!("unknown tool \"{name}\"; use one of: {}", names.join(", ")),
             );
         }
-        self.outpost(name, arguments, known).await
+        self.outpost(&cfg, name, arguments, known).await
     }
+}
+
+/// Valid JSON without its whitespace, so the args of a real call fit in the action
+/// record whole and the repeat guard can read their unit back; anything else as given.
+fn compact(arguments: &str) -> String {
+    serde_json::from_str::<Value>(arguments)
+        .map_or_else(|_| arguments.to_string(), |v| v.to_string())
 }
 
 impl Toolbox for HubToolbox {
@@ -536,7 +631,7 @@ impl Toolbox for HubToolbox {
             mode,
             incident,
             tool: name.to_string(),
-            args: first_chars(arguments, ARGS_LOG_CHARS).to_string(),
+            args: first_chars(&compact(arguments), ARGS_LOG_CHARS).to_string(),
             host: std::sync::Mutex::new(None),
             done: false,
         });
@@ -715,7 +810,7 @@ mod tests {
         ] {
             assert_eq!(
                 tb.call(fix, r#"{"host":"rhel","unit":"nginx"}"#).await.text,
-                format!("\"{fix}\" changes things and is not available yet")
+                "refused: fixes are turned off"
             );
         }
         assert_eq!(
@@ -835,6 +930,231 @@ mod tests {
         }
         let (_, _, down) = toolbox(true);
         assert!(!down.call("overview", r#"{"host":"rhel"}"#).await.ok);
+    }
+
+    const FIXES_ON: &str = "[caretaker]\nfixes = true\n\n[[host]]\nname = \"rhel\"\noutpost = true\n\n[[host]]\nname = \"pi\"\n\n[[checkin]]\nname = \"backup\"\nevery_hours = 24\nhost = \"rhel\"\nunit = \"backup\"\n\n[[checkin]]\nname = \"pi-backup\"\nevery_hours = 24\nhost = \"pi\"\nunit = \"sync\"\n";
+
+    fn fix_toolbox(cfg: &str, mode: ActionMode) -> (Arc<Hub>, Arc<Fake>, HubToolbox) {
+        let hub = Hub::new(toml::from_str(cfg).unwrap(), true);
+        let fake = Arc::new(Fake {
+            seen: Mutex::new(Vec::new()),
+            fail: false,
+        });
+        let tb = HubToolbox::with_caller(hub.clone(), fake.clone()).logging(mode, Some(1));
+        (hub, fake, tb)
+    }
+
+    fn names(s: &[Value]) -> Vec<&str> {
+        s.iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn schemas_offer_fixes_only_when_on() {
+        let off = schemas(&config());
+        for fix in FIX_TOOLS {
+            assert!(!names(&off).contains(&fix), "{fix}");
+            assert!(is_fix_tool(fix));
+            assert!(!is_read_tool(fix));
+        }
+        assert!(!is_fix_tool("logs"));
+        let on: Config = toml::from_str(FIXES_ON).unwrap();
+        let s = schemas(&on);
+        let n = names(&s);
+        for fix in FIX_TOOLS {
+            assert!(n.contains(&fix), "{fix}");
+        }
+        assert_eq!(n.len(), 1 + READ_TOOLS.len() + FIX_TOOLS.len());
+        let params = |name: &str| {
+            s.iter().find(|t| t["function"]["name"] == name).unwrap()["function"]["parameters"]
+                .clone()
+        };
+        for (fix, required) in [
+            ("restart_unit", json!(["host", "unit"])),
+            ("start_job", json!(["host", "unit"])),
+            ("vacuum_journal", json!(["host"])),
+            ("clean_package_cache", json!(["host"])),
+        ] {
+            let p = params(fix);
+            assert_eq!(p["required"], required, "{fix}");
+            assert_eq!(p["properties"]["host"]["enum"], json!(["rhel"]), "{fix}");
+        }
+        // on, but no machine has an outpost: nothing to fix with
+        let mut bare = on.clone();
+        bare.hosts.iter_mut().for_each(|h| h.outpost = false);
+        assert_eq!(names(&schemas(&bare)), vec!["homelab_status"]);
+    }
+
+    #[tokio::test]
+    async fn fix_refused_when_off_sends_nothing() {
+        let (hub, fake, tb) = fix_toolbox(
+            &FIXES_ON.replace("fixes = true", "fixes = false"),
+            ActionMode::Auto,
+        );
+        for fix in FIX_TOOLS {
+            let out = tb.call(fix, r#"{"host":"rhel","unit":"backup"}"#).await;
+            assert!(!out.ok);
+            assert_eq!(out.text, "refused: fixes are turned off");
+        }
+        assert!(fake.seen.lock().unwrap().is_empty());
+        // each refusal is an action, so the recap shows it
+        let acts = hub.store().actions_for(1).unwrap();
+        assert_eq!(acts.len(), 4);
+        assert!(
+            acts.iter()
+                .all(|a| !a.ok && a.result == "refused: fixes are turned off")
+        );
+    }
+
+    #[tokio::test]
+    async fn fix_goes_through_when_on() {
+        let (hub, fake, tb) = fix_toolbox(FIXES_ON, ActionMode::Auto);
+        let out = tb
+            .call("restart_unit", r#"{"host":"rhel","unit":"nginx"}"#)
+            .await;
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(
+            *fake.seen.lock().unwrap(),
+            vec![Request::RestartUnit {
+                unit: "nginx.service".into()
+            }]
+        );
+        let acts = hub.store().actions_for(1).unwrap();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].tool, "restart_unit");
+        assert_eq!(acts[0].host.as_deref(), Some("rhel"));
+        assert_eq!(acts[0].mode, ActionMode::Auto);
+        assert!(acts[0].ok);
+        for fix in ["vacuum_journal", "clean_package_cache"] {
+            assert!(tb.call(fix, r#"{"host":"rhel"}"#).await.ok, "{fix}");
+        }
+        let out = tb
+            .call("start_job", r#"{"host":"rhel","unit":"backup"}"#)
+            .await;
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(
+            fake.seen.lock().unwrap()[3],
+            Request::StartJob {
+                unit: "backup.service".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn start_job_needs_a_checkin_on_that_host() {
+        let cfg = FIXES_ON.replace("name = \"pi\"\n", "name = \"pi\"\noutpost = true\n");
+        let (hub, fake, tb) = fix_toolbox(&cfg, ActionMode::Chat);
+        for (host, unit) in [("rhel", "nginx"), ("rhel", "sync"), ("pi", "backup")] {
+            let out = tb
+                .call(
+                    "start_job",
+                    &json!({"host": host, "unit": unit}).to_string(),
+                )
+                .await;
+            assert!(!out.ok, "{host} {unit}");
+            assert_eq!(
+                out.text,
+                format!("refused: {unit}.service is not the job of a check-in on {host}")
+            );
+            assert_eq!(out.host.as_deref(), Some(host));
+        }
+        assert!(fake.seen.lock().unwrap().is_empty());
+        assert_eq!(hub.store().actions_for(1).unwrap().len(), 3);
+        assert!(
+            tb.call("start_job", r#"{"host":"pi","unit":"sync.service"}"#)
+                .await
+                .ok
+        );
+    }
+
+    #[tokio::test]
+    async fn fourth_fix_in_a_day_is_refused() {
+        let (hub, fake, tb) = fix_toolbox(FIXES_ON, ActionMode::Auto);
+        let now = now_unix();
+        let log = |at: u64| {
+            hub.store()
+                .log_action(&NewAction {
+                    incident: Some(9),
+                    at,
+                    mode: ActionMode::Auto,
+                    tool: "restart_unit",
+                    host: Some("rhel"),
+                    args: r#"{"host":"rhel","unit":"nginx"}"#,
+                    ok: true,
+                    result: "{}",
+                })
+                .unwrap()
+        };
+        let oldest = log(now - REPEAT_WINDOW_SECS + 600);
+        log(now - 3600);
+        log(now - 60);
+        let nginx = r#"{"host":"rhel","unit":"nginx"}"#;
+        let out = tb.call("restart_unit", nginx).await;
+        assert!(!out.ok);
+        assert_eq!(
+            out.text,
+            "refused: already fixed 3 times in 24 h; this needs the owner"
+        );
+        assert_eq!(out.host.as_deref(), Some("rhel"));
+        assert!(fake.seen.lock().unwrap().is_empty());
+        // another unit still goes
+        assert!(
+            tb.call("restart_unit", r#"{"host":"rhel","unit":"php-fpm"}"#)
+                .await
+                .ok
+        );
+        // chat is neither counted nor refused
+        let chat =
+            HubToolbox::with_caller(hub.clone(), fake.clone()).logging(ActionMode::Chat, None);
+        assert!(chat.call("restart_unit", nginx).await.ok);
+        assert_eq!(fake.seen.lock().unwrap().len(), 2);
+        // one of the three falls out of the window: it goes
+        hub.store()
+            .db
+            .execute(
+                "UPDATE actions SET at = ?1 WHERE id = ?2",
+                rusqlite::params![(now - REPEAT_WINDOW_SECS - 1) as i64, oldest],
+            )
+            .unwrap();
+        assert!(tb.call("restart_unit", nginx).await.ok);
+        assert_eq!(fake.seen.lock().unwrap().len(), 3);
+        assert_eq!(REPEAT_LIMIT, 3);
+        assert_eq!(REPEAT_WINDOW_SECS, 86_400);
+    }
+
+    #[tokio::test]
+    async fn padded_fix_args_still_count_for_the_guard() {
+        let (hub, fake, tb) = fix_toolbox(FIXES_ON, ActionMode::Auto);
+        let padded = format!(
+            "{{\n{}\"host\": \"rhel\",\n{}\"unit\": \"nginx\"\n}}",
+            " ".repeat(200),
+            " ".repeat(200)
+        );
+        for _ in 0..3 {
+            assert!(tb.call("restart_unit", &padded).await.ok);
+        }
+        let acts = hub.store().actions_for(1).unwrap();
+        assert_eq!(acts[0].args, r#"{"host":"rhel","unit":"nginx"}"#);
+        let out = tb.call("restart_unit", &padded).await;
+        assert_eq!(
+            out.text,
+            "refused: already fixed 3 times in 24 h; this needs the owner"
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn fixes_off_mid_incident_refuses_the_next_fix() {
+        let (hub, fake, tb) = fix_toolbox(FIXES_ON, ActionMode::Auto);
+        assert!(tb.call("vacuum_journal", r#"{"host":"rhel"}"#).await.ok);
+        let mut cfg = (*hub.config()).clone();
+        cfg.caretaker.fixes = false;
+        hub.set_config(cfg);
+        let out = tb.call("vacuum_journal", r#"{"host":"rhel"}"#).await;
+        assert!(!out.ok);
+        assert_eq!(out.text, "refused: fixes are turned off");
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     #[test]

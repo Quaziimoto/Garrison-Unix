@@ -208,6 +208,7 @@ mod tests {
             brief_for(host),
             8,
             5,
+            false,
         )
         .await;
         let calls = tools.1.lock().unwrap().clone();

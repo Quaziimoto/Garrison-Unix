@@ -2,6 +2,7 @@
 //! What the caretaker keeps: incidents it looked into and every tool call it made.
 //! Recaps are built from the actions, never from the model's memory.
 use crate::errors::store::Store;
+use crate::outpost::protocol::unit_name;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -376,6 +377,31 @@ impl Store {
             .collect()
     }
 
+    /// Successful background fixes with `tool` on `host` at or after `since`, for the
+    /// repeat guard. `unit` must match the unit in the logged args (both normalized, so
+    /// `nginx` and `nginx.service` are the same); `None` matches calls without a unit.
+    /// Chat fixes are not counted.
+    pub fn fix_count(
+        &self,
+        host: &str,
+        tool: &str,
+        unit: Option<&str>,
+        since: u64,
+    ) -> rusqlite::Result<u32> {
+        let mut st = self.db.prepare(
+            "SELECT args FROM actions
+             WHERE mode = 'auto' AND ok = 1 AND tool = ?1 AND host = ?2 AND at >= ?3",
+        )?;
+        let want = unit.map(normal_unit);
+        let mut n = 0;
+        for args in st.query_map(params![tool, host, since as i64], |r| r.get::<_, String>(0))? {
+            if logged_unit(&args?) == want {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     /// Closed incidents since `since`, counted by outcome.
     pub fn outcome_counts(&self, since: u64) -> rusqlite::Result<BTreeMap<String, u64>> {
         let mut st = self.db.prepare(
@@ -403,6 +429,18 @@ impl Store {
         tx.commit()?;
         Ok(a + i)
     }
+}
+
+/// A unit name as the outpost uses it (`nginx` → `nginx.service`); kept as given when
+/// it is not a valid name.
+fn normal_unit(u: &str) -> String {
+    unit_name(u).unwrap_or_else(|_| u.to_string())
+}
+
+/// The normalized `unit` in a call's logged args, if any.
+fn logged_unit(args: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(args).ok()?;
+    Some(normal_unit(v.get("unit")?.as_str()?))
 }
 
 /// The recap shown on the wall and CLI, built only from what was recorded.
@@ -491,6 +529,123 @@ mod tests {
     fn fixed_round_trips() {
         assert_eq!(Outcome::parse("fixed"), Some(Outcome::Fixed));
         assert_eq!(Outcome::Fixed.as_str(), "fixed");
+    }
+
+    #[test]
+    fn fix_count_counts_auto_successes_per_unit() {
+        let mut s = Store::in_memory();
+        let log = |s: &mut Store, at, mode, tool, host, args, ok| {
+            s.log_action(&NewAction {
+                incident: Some(1),
+                at,
+                mode,
+                tool,
+                host: Some(host),
+                args,
+                ok,
+                result: "r",
+            })
+            .unwrap();
+        };
+        let nginx = r#"{"host":"rhel","unit":"nginx"}"#;
+        log(
+            &mut s,
+            100,
+            ActionMode::Auto,
+            "restart_unit",
+            "rhel",
+            nginx,
+            true,
+        );
+        log(
+            &mut s,
+            110,
+            ActionMode::Auto,
+            "restart_unit",
+            "rhel",
+            r#"{"host":"rhel","unit":"nginx.service"}"#,
+            true,
+        );
+        // not counted: failed, chat, too old, another host, unit or tool
+        log(
+            &mut s,
+            120,
+            ActionMode::Auto,
+            "restart_unit",
+            "rhel",
+            nginx,
+            false,
+        );
+        log(
+            &mut s,
+            130,
+            ActionMode::Chat,
+            "restart_unit",
+            "rhel",
+            nginx,
+            true,
+        );
+        log(
+            &mut s,
+            10,
+            ActionMode::Auto,
+            "restart_unit",
+            "rhel",
+            nginx,
+            true,
+        );
+        log(
+            &mut s,
+            140,
+            ActionMode::Auto,
+            "restart_unit",
+            "nas",
+            nginx,
+            true,
+        );
+        log(
+            &mut s,
+            150,
+            ActionMode::Auto,
+            "restart_unit",
+            "rhel",
+            r#"{"host":"rhel","unit":"php-fpm"}"#,
+            true,
+        );
+        log(
+            &mut s,
+            160,
+            ActionMode::Auto,
+            "start_job",
+            "rhel",
+            nginx,
+            true,
+        );
+        log(
+            &mut s,
+            170,
+            ActionMode::Auto,
+            "vacuum_journal",
+            "rhel",
+            r#"{"host":"rhel"}"#,
+            true,
+        );
+        assert_eq!(
+            s.fix_count("rhel", "restart_unit", Some("nginx"), 50)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            s.fix_count("rhel", "restart_unit", Some("nginx.service"), 50)
+                .unwrap(),
+            2
+        );
+        assert_eq!(s.fix_count("rhel", "vacuum_journal", None, 50).unwrap(), 1);
+        assert_eq!(s.fix_count("rhel", "vacuum_journal", None, 171).unwrap(), 0);
+        assert_eq!(
+            s.fix_count("rhel", "clean_package_cache", None, 0).unwrap(),
+            0
+        );
     }
 
     #[test]

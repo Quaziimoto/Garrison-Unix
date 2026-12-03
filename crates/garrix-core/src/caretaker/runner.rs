@@ -314,7 +314,8 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                 continue;
             }
             let cfg = hub.config();
-            let system = incident_system(&cfg, now);
+            let fixes = cfg.caretaker.fixes;
+            let system = incident_system(&cfg, now, fixes);
             let brief = incident_brief(&inc, snap, &snap.errors.active);
             let tool_schemas = schemas(&cfg);
             let tools = (self.tools)().logging(ActionMode::Auto, Some(id));
@@ -331,6 +332,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                     brief,
                     steps,
                     minutes,
+                    fixes,
                 )
                 .await
             });

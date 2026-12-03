@@ -578,7 +578,7 @@ async fn ask(
             &model,
             &tools,
             &schemas(&cfg),
-            system_message(&cfg, now_unix()),
+            system_message(&cfg, now_unix(), cfg.caretaker.fixes),
             history,
             Limits::from_config(&cfg.caretaker),
             &tx,

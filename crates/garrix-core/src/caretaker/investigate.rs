@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The background counterpart of chat: the model looks into one incident with the same
-//! read-only tools, and ends by calling `conclude`.
+//! tools (the fix tools only when fixes are on), and ends by calling `conclude`.
 use std::future::Future;
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use crate::caretaker::agent::{
 };
 use crate::caretaker::model::{Message, Model, ModelError};
 use crate::caretaker::records::Outcome;
-use crate::caretaker::toolbox::Toolbox;
+use crate::caretaker::toolbox::{Toolbox, is_fix_tool};
 
 /// The tool the model ends an investigation with. Handled here, never by the toolbox.
 pub const CONCLUDE: &str = "conclude";
@@ -34,14 +34,29 @@ pub const PROSE_NOTE: &str = "Call conclude now with what you found.";
 /// The result of a `conclude` call Garrix could not use.
 pub const BAD_CONCLUDE: &str = "conclude needs outcome (recommend, no_action or needs_you) and a diagnosis; recommend also needs a recommendation";
 
+/// As [`BAD_CONCLUDE`], when fixes are on and `fixed` is an outcome too.
+pub const BAD_CONCLUDE_FIXES: &str = "conclude needs outcome (fixed, recommend, no_action or needs_you) and a diagnosis; recommend also needs a recommendation";
+
 /// The diagnosis when the model never called `conclude` properly.
 pub const NO_CONCLUSION: &str = "the caretaker did not reach a conclusion";
 
 /// Most characters of the diagnosis and of the recommendation.
 pub const CONCLUSION_CHARS: usize = 300;
 
-/// The `conclude` tool's schema, offered with the read tools and alone on the last turn.
-pub fn conclude_schema() -> Value {
+/// The `conclude` tool's schema, offered with the other tools and alone on the last turn.
+/// `fixed` is an outcome only when fixes are on.
+pub fn conclude_schema(fixes: bool) -> Value {
+    let (outcomes, described) = if fixes {
+        (
+            json!(["fixed", "recommend", "no_action", "needs_you"]),
+            "fixed: a fix you applied succeeded and the problem is gone; recommend: the owner should take a step; no_action: nothing needs doing; needs_you: you could not tell, or the owner must look.",
+        )
+    } else {
+        (
+            json!(["recommend", "no_action", "needs_you"]),
+            "recommend: the owner should take a step; no_action: nothing needs doing; needs_you: you could not tell, or the owner must look.",
+        )
+    };
     json!({
         "type": "function",
         "function": {
@@ -52,8 +67,8 @@ pub fn conclude_schema() -> Value {
                 "properties": {
                     "outcome": {
                         "type": "string",
-                        "enum": ["recommend", "no_action", "needs_you"],
-                        "description": "recommend: the owner should take a step; no_action: nothing needs doing; needs_you: you could not tell, or the owner must look.",
+                        "enum": outcomes,
+                        "description": described,
                     },
                     "diagnosis": {
                         "type": "string",
@@ -87,6 +102,7 @@ pub trait TurnGate: Sync {
 
 /// Looks into one incident: at most `max_steps` tool calls and `max_minutes` of model
 /// time, then the model must conclude. Never fails: every problem ends in `needs_you`.
+/// `fixes` decides whether `fixed` is an outcome the model may conclude with.
 #[allow(clippy::too_many_arguments)]
 pub async fn investigate(
     model: &impl Model,
@@ -97,6 +113,7 @@ pub async fn investigate(
     brief: String,
     max_steps: u32,
     max_minutes: u32,
+    fixes: bool,
 ) -> Conclusion {
     let budget = Duration::from_secs(u64::from(max_minutes) * 60);
     investigate_within(
@@ -108,6 +125,7 @@ pub async fn investigate(
         brief,
         max_steps,
         budget,
+        fixes,
     )
     .await
 }
@@ -123,10 +141,16 @@ async fn investigate_within(
     brief: String,
     max_steps: u32,
     budget: Duration,
+    fixes: bool,
 ) -> Conclusion {
     let mut offered = tool_schemas.to_vec();
-    offered.push(conclude_schema());
-    let only_conclude = [conclude_schema()];
+    offered.push(conclude_schema(fixes));
+    let only_conclude = [conclude_schema(fixes)];
+    let bad_conclude = if fixes {
+        BAD_CONCLUDE_FIXES
+    } else {
+        BAD_CONCLUDE
+    };
     let mut messages = vec![Message::system(system), Message::user(brief)];
     // characters sent to the model so far, kept within PROMPT_CHAR_BUDGET
     let mut used: usize = messages.iter().map(chars).sum();
@@ -168,7 +192,7 @@ async fn investigate_within(
             .tool_calls
             .iter()
             .filter(|c| c.name == CONCLUDE)
-            .find_map(|c| parse_conclusion(&c.arguments))
+            .find_map(|c| parse_conclusion(&c.arguments, fixes))
         {
             return c;
         }
@@ -200,7 +224,18 @@ async fn investigate_within(
             let result = if left < MIN_ROOM {
                 Message::tool_result(c.id, SKIPPED)
             } else if c.name == CONCLUDE {
-                Message::tool_result(c.id, BAD_CONCLUDE)
+                Message::tool_result(c.id, bad_conclude)
+            } else if is_fix_tool(&c.name) {
+                // none is sent once time is up, but one sent is never cut: the
+                // outpost's own timeouts bound it
+                if Instant::now() >= deadline {
+                    return needs_you(OUT_OF_TIME.into());
+                }
+                let outcome = tools.call(&c.name, &c.arguments).await;
+                if Instant::now() >= deadline {
+                    return needs_you(OUT_OF_TIME.into());
+                }
+                fit_result(c.id, outcome.text, left)
             } else {
                 let outcome = tokio::select! {
                     o = tools.call(&c.name, &c.arguments) => o,
@@ -223,14 +258,15 @@ fn needs_you(diagnosis: String) -> Conclusion {
     }
 }
 
-/// The conclusion in a `conclude` call's arguments, if they make one.
-fn parse_conclusion(arguments: &str) -> Option<Conclusion> {
+/// The conclusion in a `conclude` call's arguments, if they make one. `fixed` counts
+/// only when fixes are on.
+pub fn parse_conclusion(arguments: &str, fixes: bool) -> Option<Conclusion> {
     let args: Value = serde_json::from_str(arguments).ok()?;
-    // only these three: a later outcome (such as fixed) must not slip in through here
     let outcome = match args.get("outcome")?.as_str()? {
         "recommend" => Outcome::Recommend,
         "no_action" => Outcome::NoAction,
         "needs_you" => Outcome::NeedsYou,
+        "fixed" if fixes => Outcome::Fixed,
         _ => return None,
     };
     let text = |key: &str| {
@@ -395,6 +431,15 @@ mod tests {
     }
 
     async fn run(model: &FakeModel, tools: &FakeTools, max_steps: u32) -> Conclusion {
+        run_with(model, tools, max_steps, false).await
+    }
+
+    async fn run_with(
+        model: &FakeModel,
+        tools: &FakeTools,
+        max_steps: u32,
+        fixes: bool,
+    ) -> Conclusion {
         investigate(
             model,
             tools,
@@ -404,6 +449,7 @@ mod tests {
             "BRIEF".into(),
             max_steps,
             5,
+            fixes,
         )
         .await
     }
@@ -418,7 +464,7 @@ mod tests {
 
     #[test]
     fn conclude_schema_is_a_function_tool() {
-        let s = conclude_schema();
+        let s = conclude_schema(false);
         assert_eq!(s["type"], "function");
         let f = &s["function"];
         assert_eq!(f["name"], CONCLUDE);
@@ -430,6 +476,123 @@ mod tests {
         assert_eq!(p["properties"]["diagnosis"]["type"], "string");
         assert_eq!(p["properties"]["recommendation"]["type"], "string");
         assert_eq!(p["required"], json!(["outcome", "diagnosis"]));
+    }
+
+    #[test]
+    fn fixed_offered_only_with_fixes() {
+        let outcomes = |fixes| {
+            conclude_schema(fixes)["function"]["parameters"]["properties"]["outcome"]["enum"]
+                .clone()
+        };
+        assert_eq!(
+            outcomes(false),
+            json!(["recommend", "no_action", "needs_you"])
+        );
+        assert_eq!(
+            outcomes(true),
+            json!(["fixed", "recommend", "no_action", "needs_you"])
+        );
+        let fixed = json!({"outcome": "fixed", "diagnosis": "restarted nginx; it is up"});
+        assert_eq!(
+            parse_conclusion(&fixed.to_string(), true),
+            Some(Conclusion {
+                outcome: Outcome::Fixed,
+                diagnosis: "restarted nginx; it is up".into(),
+                recommendation: None,
+            })
+        );
+        assert_eq!(parse_conclusion(&fixed.to_string(), false), None);
+    }
+
+    #[tokio::test]
+    async fn fixed_rejected_when_off() {
+        let fixed = json!({"outcome": "fixed", "diagnosis": "restarted nginx"});
+        let model = FakeModel::scripted(vec![
+            Ok(one("c1", CONCLUDE, fixed.clone())),
+            Ok(one(
+                "c2",
+                CONCLUDE,
+                json!({"outcome": "needs_you", "diagnosis": "nginx is down"}),
+            )),
+        ]);
+        let c = run_with(&model, &FakeTools::default(), 8, false).await;
+        assert_eq!(c, needs("nginx is down"));
+        let calls = model.calls();
+        assert_eq!(
+            calls[1].0.last(),
+            Some(&Message::tool_result("c1", BAD_CONCLUDE))
+        );
+        // with fixes on, the same call ends it and is offered with the tools
+        let model = FakeModel::scripted(vec![Ok(one("c1", CONCLUDE, fixed))]);
+        let c = run_with(&model, &FakeTools::default(), 8, true).await;
+        assert_eq!(c.outcome, Outcome::Fixed);
+        assert_eq!(
+            model.calls()[0].1,
+            vec![read_schemas()[0].clone(), conclude_schema(true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn fix_call_is_not_cut_by_the_deadline() {
+        use crate::caretaker::records::ActionMode;
+        use crate::caretaker::toolbox::{HubToolbox, OutpostCaller, schemas};
+        use crate::config::{Config, Host};
+        use crate::hub::Hub;
+        use crate::outpost::protocol::{Request, Response};
+        use crate::remote::RunError;
+        use std::pin::Pin;
+
+        /// Every call takes longer than the investigation's whole budget.
+        struct SlowOutpost;
+
+        impl OutpostCaller for SlowOutpost {
+            fn call<'a>(
+                &'a self,
+                _host: &'a Host,
+                _cfg: &'a Config,
+                _req: &'a Request,
+            ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    Ok(Response::data(json!({"restarted": true})))
+                })
+            }
+        }
+
+        let cfg: Config = toml::from_str(
+            "[caretaker]\nfixes = true\n\n[[host]]\nname = \"rhel\"\noutpost = true\n",
+        )
+        .unwrap();
+        let hub = Hub::new(cfg.clone(), true);
+        let tools = HubToolbox::with_caller(hub.clone(), std::sync::Arc::new(SlowOutpost))
+            .logging(ActionMode::Auto, Some(1));
+        let model = FakeModel::scripted(vec![Ok(one(
+            "c1",
+            "restart_unit",
+            json!({"host": "rhel", "unit": "nginx"}),
+        ))]);
+        let offered = schemas(&cfg);
+        let c = investigate_within(
+            &model,
+            &tools,
+            &Open,
+            &offered,
+            "SYS".into(),
+            "BRIEF".into(),
+            8,
+            Duration::from_millis(100),
+            true,
+        );
+        let c = tokio::time::timeout(Duration::from_secs(2), c)
+            .await
+            .expect("the investigation ends after the fix returns");
+        assert_eq!(c, needs(OUT_OF_TIME));
+        assert_eq!(model.calls().len(), 1, "no turn after the deadline");
+        let acts = hub.store().actions_for(1).unwrap();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(acts[0].tool, "restart_unit");
+        assert!(acts[0].ok, "{acts:?}");
+        assert_eq!(acts[0].result, r#"{"restarted":true}"#);
     }
 
     #[tokio::test]
@@ -466,7 +629,7 @@ mod tests {
         );
         assert_eq!(
             calls[0].1,
-            vec![read_schemas()[0].clone(), conclude_schema()]
+            vec![read_schemas()[0].clone(), conclude_schema(false)]
         );
         let msgs = &calls[1].0;
         assert_eq!(msgs.last(), Some(&Message::tool_result("c1", "logs ok")));
@@ -514,7 +677,10 @@ mod tests {
         assert_eq!(calls.len(), 3);
         // the first answer in prose is nudged, and the tools are still offered
         let (msgs, offered) = &calls[1];
-        assert_eq!(offered, &vec![read_schemas()[0].clone(), conclude_schema()]);
+        assert_eq!(
+            offered,
+            &vec![read_schemas()[0].clone(), conclude_schema(false)]
+        );
         assert_eq!(
             msgs[msgs.len() - 2],
             Message::assistant("rhel looks fine to me")
@@ -527,7 +693,7 @@ mod tests {
         );
         // the second ends it: the last turn may only conclude
         let (msgs, offered) = &calls[2];
-        assert_eq!(offered, &vec![conclude_schema()]);
+        assert_eq!(offered, &vec![conclude_schema(false)]);
         assert_eq!(
             msgs[msgs.len() - 2],
             Message::assistant("really, it is fine")
@@ -588,13 +754,14 @@ mod tests {
             "BRIEF".into(),
             20,
             5,
+            false,
         )
         .await;
         assert_eq!(c, needs("big"));
         let calls = model.calls();
         assert_eq!(calls.len(), 2);
         let (msgs, offered) = &calls[1];
-        assert_eq!(offered, &vec![conclude_schema()]);
+        assert_eq!(offered, &vec![conclude_schema(false)]);
         assert_eq!(
             msgs.last(),
             Some(&Message::user(
@@ -676,7 +843,7 @@ mod tests {
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[1].1.len(), 2, "read tools and conclude");
         let (msgs, offered) = &calls[2];
-        assert_eq!(offered, &vec![conclude_schema()]);
+        assert_eq!(offered, &vec![conclude_schema(false)]);
         assert_eq!(
             msgs.last(),
             Some(&Message::user(
@@ -797,6 +964,7 @@ mod tests {
             "BRIEF".into(),
             8,
             Duration::from_millis(500),
+            false,
         )
         .await;
         assert_eq!(c.outcome, Outcome::NoAction, "{c:?}");
@@ -816,6 +984,7 @@ mod tests {
             "BRIEF".into(),
             8,
             Duration::from_millis(200),
+            false,
         );
         let c = tokio::time::timeout(Duration::from_secs(1), c)
             .await
@@ -850,6 +1019,7 @@ mod tests {
             String::new(),
             1,
             1,
+            false,
         );
         assert_send(&f);
     }
