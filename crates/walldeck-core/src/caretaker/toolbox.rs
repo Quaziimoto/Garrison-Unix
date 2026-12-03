@@ -39,6 +39,11 @@ const FIX_TOOLS: [&str; 4] = [
 /// Walldeck's own summary of every machine and its active errors.
 const STATUS_TOOL: &str = "homelab_status";
 
+/// Whether `name` is a tool that really runs (not refused, not unknown).
+pub fn is_read_tool(name: &str) -> bool {
+    name == STATUS_TOOL || READ_TOOLS.contains(&name)
+}
+
 /// How many active error groups `homelab_status` lists.
 const STATUS_ERRORS: usize = 20;
 

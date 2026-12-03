@@ -11,7 +11,9 @@ use tokio::time::Instant;
 
 use crate::caretaker::model::Role;
 use crate::caretaker::model::{Message, Model, ModelError, ToolCall, Turn};
-use crate::caretaker::toolbox::{CUT_MARK, TOOL_RESULT_CHARS, ToolOutcome, Toolbox, cap_to};
+use crate::caretaker::toolbox::{
+    CUT_MARK, TOOL_RESULT_CHARS, ToolOutcome, Toolbox, cap_to, is_read_tool,
+};
 use crate::config::Caretaker;
 
 /// Added before the last turn once the model has used all its tool calls. Sent as a
@@ -166,14 +168,17 @@ async fn chat(
                     return send(events, ChatEvent::Error(OUT_OF_TIME.into())).await;
                 }
             };
-            send(
-                events,
-                ChatEvent::Tool {
-                    tool: c.name,
-                    host: outcome.host,
-                },
-            )
-            .await?;
+            // refused and unknown names are answered for the model, not shown as calls
+            if is_read_tool(&c.name) {
+                send(
+                    events,
+                    ChatEvent::Tool {
+                        tool: c.name,
+                        host: outcome.host,
+                    },
+                )
+                .await?;
+            }
             let fit = TOOL_RESULT_CHARS.min(left - CUT_MARK.chars().count());
             let result = Message::tool_result(c.id, cap_to(outcome.text, fit));
             used += chars(&result);
@@ -506,8 +511,9 @@ mod tests {
             })
         });
         let events = run(&model, 2).await;
-        // an empty name still goes to the toolbox, which answers for it
-        assert!(events.contains(&rhel_tool("")));
+        // an empty name still goes to the toolbox, which answers for it, but no call
+        // is shown
+        assert!(!events.contains(&rhel_tool("")));
         let calls = model.calls();
         let msgs = &calls.last().unwrap().0;
         let ids: Vec<_> = msgs
@@ -715,6 +721,28 @@ mod tests {
         assert!(skipped > 0);
         assert_eq!(ran + skipped, 8);
         assert_eq!(SKIPPED, "skipped: no room left, answer with what you have");
+    }
+
+    #[tokio::test]
+    async fn only_real_tools_are_shown() {
+        let mut turn = call("a", "restart_unit");
+        turn.tool_calls.extend(call("b", "frobnicate").tool_calls);
+        turn.tool_calls
+            .extend(call("c", "homelab_status").tool_calls);
+        let model = FakeModel::scripted(vec![Ok(turn), Ok(answer("done"))]);
+        let events = run(&model, 8).await;
+        assert_eq!(
+            events,
+            vec![rhel_tool("homelab_status"), text("done"), ChatEvent::Done]
+        );
+        // the model still gets a result for every call
+        let calls = model.calls();
+        let results: Vec<_> = calls[1]
+            .0
+            .iter()
+            .filter_map(|m| m.tool_call_id.as_deref())
+            .collect();
+        assert_eq!(results, vec!["a", "b", "c"]);
     }
 
     #[tokio::test]
