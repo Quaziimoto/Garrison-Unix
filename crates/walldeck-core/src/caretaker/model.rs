@@ -14,6 +14,8 @@ use tokio::time::Instant;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How much of an error body is kept.
 const ERROR_BODY_CHARS: usize = 300;
+/// Most tokens of one answer; kept free in the context (see `agent::PROMPT_CHAR_BUDGET`).
+pub const MAX_ANSWER_TOKENS: u32 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -175,6 +177,7 @@ impl LlamaModel {
             "messages": messages.iter().map(Message::to_api).collect::<Vec<_>>(),
             "stream": true,
             "temperature": 0.2,
+            "max_tokens": MAX_ANSWER_TOKENS,
             "chat_template_kwargs": { "enable_thinking": false },
         });
         if !tools.is_empty() {
@@ -605,6 +608,7 @@ mod tests {
         assert_eq!(req["stream"], true);
         assert_eq!(req["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(req["temperature"], 0.2);
+        assert_eq!(req["max_tokens"], 1024);
         assert!(req.get("tools").is_none());
         assert_eq!(req["messages"][1], json!({"role": "user", "content": "hi"}));
     }
