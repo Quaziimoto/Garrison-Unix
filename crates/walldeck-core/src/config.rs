@@ -707,7 +707,7 @@ impl Config {
             out.push("caretaker.model_url must start with http:// or https://".into());
         }
         if ct.daily_recap_hm().is_none() {
-            out.push(r#"[caretaker] daily_recap must be HH:MM (24-hour), like "08:00""#.into());
+            out.push(r#"caretaker.daily_recap must be HH:MM (24-hour), like "08:00""#.into());
         }
         if self.server.listen.parse::<std::net::SocketAddr>().is_err() {
             out.push(format!(
@@ -1004,7 +1004,7 @@ mod tests {
                     daily_recap: bad.into(),
                     ..base()
                 }),
-                vec![r#"[caretaker] daily_recap must be HH:MM (24-hour), like "08:00""#],
+                vec![r#"caretaker.daily_recap must be HH:MM (24-hour), like "08:00""#],
                 "{bad:?}"
             );
         }

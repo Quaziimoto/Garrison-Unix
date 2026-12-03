@@ -274,16 +274,15 @@ impl Hub {
     }
 
     /// Rebuild the wall's caretaker view from the store: what waits on the owner, recent
-    /// suggestions, the quiet count and the daily summary. Keeps `enabled`, `model_ok`
+    /// suggestions already marked done, the quiet count and the daily summary. Keeps `enabled`, `model_ok`
     /// and `investigating`.
     pub fn refresh_caretaker(&self) {
         let now = now_unix();
         let week = now.saturating_sub(CARETAKER_DAYS * 86400);
         let (waiting, recent, quiet, daily) = {
             let st = self.store();
-            let waiting: Vec<IncidentLine> = st
-                .waiting_on_owner(week)
-                .unwrap_or_default()
+            let all_waiting = st.waiting_on_owner(week).unwrap_or_default();
+            let waiting: Vec<IncidentLine> = all_waiting
                 .iter()
                 .take(CARETAKER_LINES)
                 .map(incident_line)
@@ -295,7 +294,7 @@ impl Hub {
                 .filter(|i| {
                     i.state == IncidentState::Closed
                         && matches!(i.outcome, Some(Outcome::Recommend | Outcome::NeedsYou))
-                        && !waiting.iter().any(|w| w.id == i.id)
+                        && !all_waiting.iter().any(|w| w.id == i.id)
                 })
                 .take(CARETAKER_LINES)
                 .map(incident_line)
@@ -442,6 +441,20 @@ mod tests {
         assert_eq!(v.waiting[1].at, now - 199);
         let r: Vec<i64> = v.recent.iter().map(|l| l.id).collect();
         assert_eq!(r, [ids[3]]);
+        // more waiting than the wall lists: the rest still are not "recent"
+        {
+            let mut st = hub.store();
+            for k in 0..5 {
+                let id = st.open_incident("g", "t", now - 1000 - k).unwrap();
+                st.close_incident(id, now - 999 - k, Outcome::NeedsYou, "d", None, "g: r")
+                    .unwrap();
+            }
+        }
+        hub.refresh_caretaker();
+        let v = hub.snapshot().caretaker;
+        assert_eq!(v.waiting.len(), 5);
+        let r: Vec<i64> = v.recent.iter().map(|l| l.id).collect();
+        assert_eq!(r, [ids[3]], "only incidents marked done");
         assert_eq!(v.quiet_24h, 1);
         assert_eq!(v.daily.as_deref(), Some("Last 24 h: nothing came up."));
     }

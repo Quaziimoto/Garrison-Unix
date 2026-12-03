@@ -78,6 +78,7 @@ pub struct Runner<M> {
     /// A plain toolbox; the runner makes it log each call under its incident.
     tools: Box<dyn Fn() -> HubToolbox + Send + Sync>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    local: Box<dyn Fn(u64) -> Option<LocalTime> + Send + Sync>,
     health_every: Option<Duration>,
 }
 
@@ -102,6 +103,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             model,
             tools: Box::new(tools),
             clock: Box::new(now_unix),
+            local: Box::new(local_time),
             health_every: None,
         }
     }
@@ -109,6 +111,15 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
     /// Unix seconds; tests use one that follows tokio's paused time.
     pub fn clock(mut self, f: impl Fn() -> u64 + Send + Sync + 'static) -> Runner<M> {
         self.clock = Box::new(f);
+        self
+    }
+
+    /// The local time of a unix time; tests set it.
+    pub fn local_clock(
+        mut self,
+        f: impl Fn(u64) -> Option<LocalTime> + Send + Sync + 'static,
+    ) -> Runner<M> {
+        self.local = Box::new(f);
         self
     }
 
@@ -132,6 +143,9 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
         let mut watch = Watch::baseline(&hub.snapshot());
         let mut queue = Queue::new();
         let mut job: Option<Job> = None;
+        // the local date the daily summary is known written for, so the store is read
+        // only until it is
+        let mut daily_done: Option<String> = None;
         let mut changes = hub.subscribe();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -177,7 +191,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                 }
             }
             let now = (self.clock)();
-            self.daily(now);
+            self.daily(now, &mut daily_done);
             let snap = hub.snapshot();
             if started.elapsed() < Duration::from_secs(SETTLE_SECS) {
                 watch = Watch::baseline(&snap);
@@ -317,22 +331,23 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
         }
     }
 
-    /// Writes the daily summary once per local date, at `daily_recap`.
-    fn daily(&self, now: u64) {
+    /// Writes the daily summary once per local date: on the first look at or after
+    /// `daily_recap`, so a minute missed (walldeck down, a slow tick) never loses the day.
+    fn daily(&self, now: u64, done: &mut Option<String>) {
         let Some(at) = self.hub.config().caretaker.daily_recap_hm() else {
             return;
         };
-        let Some(local) = local_time(now) else {
+        let Some(local) = (self.local)(now) else {
             return;
         };
-        // cheap: only a store read when the minute matches
-        if (local.hour, local.minute) != at {
+        if daily_due(local, at, done.as_deref()).is_none() {
             return;
         }
         let wrote = {
             let mut st = self.hub.store();
             let last = st.meta(DAILY_DATE_KEY).ok().flatten();
             let Some(date) = daily_due(local, at, last.as_deref()) else {
+                *done = last;
                 return;
             };
             let counts = st
@@ -344,9 +359,13 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                 .unwrap_or(0);
             st.set_meta(DAILY_KEY, &daily_text(&counts, waiting))
                 .and_then(|()| st.set_meta(DAILY_DATE_KEY, &date))
+                .map(|()| date)
         };
         match wrote {
-            Ok(()) => self.hub.refresh_caretaker(),
+            Ok(date) => {
+                *done = Some(date);
+                self.hub.refresh_caretaker();
+            }
             Err(e) => tracing::error!("caretaker: could not write the daily summary: {e}"),
         }
     }
@@ -435,10 +454,10 @@ pub fn local_time(unix: u64) -> Option<LocalTime> {
     })
 }
 
-/// The date to write the daily summary for, when it is due now: the time is
-/// `daily_recap` and today has none yet.
+/// The date to write the daily summary for, when it is due now: the time is at or
+/// after `daily_recap` and today has none yet.
 pub fn daily_due(now: LocalTime, at: (u32, u32), last: Option<&str>) -> Option<String> {
-    if (now.hour, now.minute) != at {
+    if (now.hour, now.minute) < at {
         return None;
     }
     let date = now.date();
@@ -717,8 +736,63 @@ mod tests {
             Some("2026-12-02")
         );
         assert_eq!(daily_due(at(8, 0), (8, 0), Some("2026-12-02")), None);
-        assert_eq!(daily_due(at(8, 1), (8, 0), None), None);
+        assert_eq!(
+            daily_due(at(9, 30), (8, 0), None).as_deref(),
+            Some("2026-12-02")
+        );
+        assert_eq!(daily_due(at(23, 59), (8, 0), Some("2026-12-02")), None);
         assert_eq!(daily_due(at(7, 59), (8, 0), None), None);
+    }
+
+    /// A runner whose local time is whatever `minutes` (since midnight) holds.
+    fn runner_at(hub: &Arc<Hub>, minutes: Arc<std::sync::atomic::AtomicU32>) -> Runner<FakeModel> {
+        runner(hub, FakeModel::scripted(vec![])).local_clock(move |_| {
+            let m = minutes.load(std::sync::atomic::Ordering::SeqCst);
+            Some(LocalTime {
+                year: 2026,
+                month: 12,
+                day: 2,
+                hour: m / 60,
+                minute: m % 60,
+            })
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn daily_summary_after_a_late_start() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let minutes = Arc::new(std::sync::atomic::AtomicU32::new(9 * 60 + 30));
+        let task = tokio::spawn(runner_at(&hub, minutes).run());
+        let s = wait_for(&hub, "the daily summary", |s| s.caretaker.daily.is_some()).await;
+        assert_eq!(
+            s.caretaker.daily.as_deref(),
+            Some("Last 24 h: nothing came up.")
+        );
+        assert_eq!(
+            hub.store().meta("caretaker_daily_date").unwrap().as_deref(),
+            Some("2026-12-02")
+        );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn daily_summary_waits_for_its_time() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let minutes = Arc::new(std::sync::atomic::AtomicU32::new(7 * 60));
+        let task = tokio::spawn(runner_at(&hub, minutes.clone()).run());
+        sleep(Duration::from_secs(30)).await;
+        assert_eq!(hub.snapshot().caretaker.daily, None);
+        assert_eq!(hub.store().meta("caretaker_daily_date").unwrap(), None);
+        minutes.store(8 * 60, std::sync::atomic::Ordering::SeqCst);
+        wait_for(&hub, "the daily summary", |s| s.caretaker.daily.is_some()).await;
+        // once a day: a changed text in meta is not overwritten again today
+        hub.store().set_meta("caretaker_daily", "kept").unwrap();
+        sleep(Duration::from_secs(30)).await;
+        assert_eq!(
+            hub.store().meta("caretaker_daily").unwrap().as_deref(),
+            Some("kept")
+        );
+        task.abort();
     }
 
     #[tokio::test]
