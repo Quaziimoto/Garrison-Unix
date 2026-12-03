@@ -104,6 +104,8 @@ enum Cmd {
 // Its own root-only directory: /etc/walldeck is writable by the walldeck service user.
 const OUTPOST_POLICY: &str = "/etc/walldeck-outpost/outpost.toml";
 const OUTPOST_LEDGER: &str = "/var/lib/walldeck-outpost/ledger.json";
+/// How long `walldeck outpost` waits for its request (the error text says 10 s).
+const OUTPOST_STDIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `walldeck outpost`: one request on stdin, exactly one JSON line on stdout, exit 0.
 /// The answer, refusal or error is in the JSON.
@@ -118,12 +120,23 @@ async fn outpost() {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(default))
     };
-    let mut bytes = Vec::new();
     // one byte over the limit is enough for parse_request to refuse it as too large
     let limit = protocol::MAX_REQUEST_BYTES as u64 + 1;
-    let resp = match std::io::stdin().lock().take(limit).read_to_end(&mut bytes) {
-        Err(e) => Response::error(format!("could not read the request: {e}")),
-        Ok(_) => {
+    // read on a thread of its own, so a caller that never sends (or never closes
+    // stdin) still gets an answer; that thread is not waited for
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = std::io::stdin().lock().take(limit).read_to_end(&mut bytes);
+        let _ = tx.send(read.map(|_| bytes));
+    });
+    let mut bytes = Vec::new();
+    let resp = match tokio::time::timeout(OUTPOST_STDIN_DEADLINE, rx).await {
+        Err(_) => Response::error("no request within 10 s"),
+        Ok(Err(_)) => Response::error("could not read the request"),
+        Ok(Ok(Err(e))) => Response::error(format!("could not read the request: {e}")),
+        Ok(Ok(Ok(b))) => {
+            bytes = b;
             let policy = policy::load(&path("WALLDECK_OUTPOST_POLICY", OUTPOST_POLICY));
             let ledger = path("WALLDECK_OUTPOST_LEDGER", OUTPOST_LEDGER);
             let body = bytes.clone();
@@ -158,8 +171,9 @@ fn outpost_log(bytes: &[u8], resp: &Response) {
 }
 
 /// The journal line: `<tool> [<unit>] <ok|refused:kind|error> [done=<bool>]`, e.g.
-/// `restart_unit nginx.service ok done=true`. Only a known tool name and a unit name
-/// that passed validation are logged, never raw request text.
+/// `restart_unit nginx.service ok done=true`; a fix names the unit it acted on. Only a
+/// known tool name and a unit name that passed validation are logged, never raw
+/// request text.
 fn outpost_log_line(bytes: &[u8], resp: &Response) -> String {
     use walldeck_core::outpost::protocol::Request;
     let req = protocol::parse_request(bytes).ok();
@@ -174,6 +188,17 @@ fn outpost_log_line(bytes: &[u8], resp: &Response) -> String {
             },
         ) => Some(unit.as_str()),
         _ => None,
+    };
+    // a fix reports the unit systemd resolved the name to; log that one, if it is a
+    // plain unit name (it went into argv, so it always should be)
+    let resolved = resp
+        .data
+        .as_ref()
+        .and_then(|d| d["unit"].as_str())
+        .filter(|u| protocol::unit_name(u).is_ok_and(|n| n == *u));
+    let unit = match &req {
+        Some(Request::RestartUnit { .. } | Request::StartJob { .. }) => resolved.or(unit),
+        _ => unit,
     };
     let outcome = match (&resp.refused, &resp.error) {
         _ if resp.ok => "ok".to_string(),
@@ -469,6 +494,36 @@ mod tests {
                 r#"{"tool":"restart_unit","args":{"unit":"a b; rm -rf /"}}"#,
                 Response::refused(Refusal::BadRequest("x".into())),
                 "invalid refused:bad_request",
+            ),
+        ] {
+            assert_eq!(outpost_log_line(req.as_bytes(), &resp), want, "{req}");
+        }
+    }
+
+    #[test]
+    fn outpost_log_line_names_the_resolved_unit() {
+        let resolved = |u: &str| Response::data(serde_json::json!({ "done": true, "unit": u }));
+        for (req, resp, want) in [
+            (
+                r#"{"tool":"restart_unit","args":{"unit":"nginx"}}"#,
+                resolved("nginx.service"),
+                "restart_unit nginx.service ok done=true",
+            ),
+            (
+                r#"{"tool":"start_job","args":{"unit":"web"}}"#,
+                resolved("nginx.service"),
+                "start_job nginx.service ok done=true",
+            ),
+            // only a fix's validated unit is trusted; anything else falls back to the request
+            (
+                r#"{"tool":"restart_unit","args":{"unit":"web"}}"#,
+                resolved("a b; rm -rf /"),
+                "restart_unit web.service ok done=true",
+            ),
+            (
+                r#"{"tool":"unit_status","args":{"unit":"web"}}"#,
+                resolved("nginx.service"),
+                "unit_status web.service ok",
             ),
         ] {
             assert_eq!(outpost_log_line(req.as_bytes(), &resp), want, "{req}");

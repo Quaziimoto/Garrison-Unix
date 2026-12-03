@@ -7,6 +7,7 @@
 //! `restart_unit` and `start_job` first resolve that name with systemd and act on
 //! the unit's `Id`, so an alias cannot get past the deny list or the rate limit.
 //! `done` is true only when that program ran, finished in time and exited 0.
+//! `restart_unit` and `start_job` report that `Id` as `unit`.
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -94,7 +95,8 @@ pub async fn run_fix(
     }
 }
 
-/// Record the attempt in the ledger; call immediately before the fix program.
+/// Record the attempt in the ledger; call once the request is allowed, before
+/// any program that only serves the report (such as a "before" size probe).
 fn take(req: &Request, ledger: &Path, now: u64) -> Result<(), Refusal> {
     let (key, limit) = ledger::limit_for(req)
         .ok_or_else(|| Refusal::BadRequest(format!("{} has no rate limit", req.name())))?;
@@ -230,6 +232,7 @@ async fn restart_unit(
     take(&Request::RestartUnit { unit: id.clone() }, ledger, now)?;
     let ran = run_fix_program(exec, "systemctl", &unit_args(&["restart"], &id), RESTART).await;
     let mut m = ran.report("systemctl");
+    m.insert("unit".into(), id.clone().into());
     m.insert("was_failed".into(), failed.into());
     let active_after = match exec
         .run("systemctl", &unit_args(&["is-active"], &id), PROBE)
@@ -251,8 +254,9 @@ async fn vacuum_journal(
     if !policy.fixes {
         return Err(Refusal::FixesOff);
     }
-    let before = read::journal_bytes(exec).await.ok();
+    // the ledger first: a refused request runs nothing, not even the probe
     take(&Request::VacuumJournal, ledger, now)?;
+    let before = read::journal_bytes(exec).await.ok();
     let a = vec![format!("--vacuum-size={}", policy.journal_floor)];
     let ran = run_fix_program(exec, "journalctl", &a, VACUUM).await;
     let mut m = ran.report("journalctl");
@@ -317,8 +321,9 @@ async fn clean_package_cache_in(
         }
     };
     let (program, argv, dir) = family.command();
-    let before = read::dir_bytes(exec, dir).await.ok();
+    // the ledger first: a refused request runs nothing, not even the probe
     take(&Request::CleanPackageCache, ledger, now)?;
+    let before = read::dir_bytes(exec, dir).await.ok();
     let ran = run_fix_program(exec, program, &args(argv), CLEAN).await;
     let mut m = ran.report(program);
     if matches!(ran, Ran::Missing) && family == Family::Arch {
@@ -354,6 +359,7 @@ async fn start_job(
     )
     .await;
     let mut m = ran.report("systemctl");
+    m.insert("unit".into(), id.into());
     m.insert("started".into(), ran.done().into());
     Ok(Value::Object(m))
 }
@@ -629,6 +635,65 @@ mod tests {
                 "systemctl start --no-block backup.service",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn restart_reports_resolved_unit() {
+        let fake = FakeExec::new()
+            .on("systemctl", &["is-failed"], Output::ok(0, ""))
+            .on("systemctl", &["restart"], Output::ok(0, ""))
+            .on("systemctl", &["is-active"], Output::ok(0, "active\n"));
+        let fake = resolves(fake, "nginx.service", "nginx.service");
+        let fake = resolves(fake, "nginx.service", "nginx.service web.service");
+        let pol = Loaded::Ok(Policy::default());
+        let p = ledger("resolved-unit");
+        for (t, asked) in [(NOW, "nginx"), (NOW + 1, "web")] {
+            let body = format!(r#"{{"tool":"restart_unit","args":{{"unit":"{asked}"}}}}"#);
+            let r = handle(body.as_bytes(), &pol, &p, &fake, t).await;
+            assert!(r.ok, "{asked}: {r:?}");
+            assert_eq!(r.data.unwrap()["unit"], "nginx.service", "{asked}");
+        }
+        let pol = Policy {
+            start_allow: vec!["web.service".into()],
+            ..Policy::default()
+        };
+        let fake = FakeExec::new().on("systemctl", &["start"], Output::ok(0, ""));
+        let fake = resolves(fake, "nginx.service", "nginx.service web.service");
+        let req = Request::StartJob { unit: "web".into() };
+        let v = run_fix(&req, &pol, &p, &fake, NOW).await.unwrap();
+        assert_eq!(v["unit"], "nginx.service");
+    }
+
+    #[tokio::test]
+    async fn rate_limited_request_runs_nothing() {
+        let p = ledger("limited-runs-nothing");
+        let (key, limit) = crate::outpost::ledger::limit_for(&Request::VacuumJournal).unwrap();
+        for t in 0..limit.max as u64 {
+            crate::outpost::ledger::take(&p, &key, limit, NOW + t).unwrap();
+        }
+        let fake = FakeExec::new()
+            .on("journalctl", &[], Output::ok(0, "take up 1.0G in\n"))
+            .on("du", &[], Output::ok(0, "5\t/var/cache/pacman/pkg\n"));
+        let r = run_fix(
+            &Request::VacuumJournal,
+            &Policy::default(),
+            &p,
+            &fake,
+            NOW + 10,
+        )
+        .await;
+        assert!(matches!(r, Err(Refusal::RateLimited { .. })), "{r:?}");
+        assert!(fake.calls().is_empty(), "{:?}", argv(&fake));
+        let (key, limit) = crate::outpost::ledger::limit_for(&Request::CleanPackageCache).unwrap();
+        for t in 0..limit.max as u64 {
+            crate::outpost::ledger::take(&p, &key, limit, NOW + t).unwrap();
+        }
+        let r = clean_package_cache_in(&Policy::default(), &p, &fake, NOW + 10, || {
+            Ok("ID=arch\n".into())
+        })
+        .await;
+        assert!(matches!(r, Err(Refusal::RateLimited { .. })), "{r:?}");
+        assert!(fake.calls().is_empty(), "{:?}", argv(&fake));
     }
 
     #[tokio::test]

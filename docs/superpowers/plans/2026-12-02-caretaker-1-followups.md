@@ -1,12 +1,12 @@
 # Caretaker part 1 (outpost): follow-ups
 
-Deferred from the part 1 reviews (2026-12-02). Do the first group before part 3 (caretaker loop).
+Deferred from the part 1 reviews (2026-12-02). The first group was done in part 3 (caretaker loop).
 
-## Before part 3
-- Report the resolved unit Id in fix responses and the outpost's journal line (today it logs the requested name).
-- Stdin read deadline (~10 s) in `walldeck outpost`.
-- SystemExec: kill the process group on timeout (a grandchild can outlive it).
-- Take the ledger before the read-only 'before' size probes, so a rate-limited request runs nothing.
+## Done in part 3
+- ~~Report the resolved unit Id in fix responses and the outpost's journal line (today it logs the requested name).~~ `data.unit` on restart_unit / start_job; the journal line uses it.
+- ~~Stdin read deadline (~10 s) in `walldeck outpost`.~~ "no request within 10 s", exit 0.
+- ~~SystemExec: kill the process group on timeout (a grandchild can outlive it).~~
+- ~~Take the ledger before the read-only 'before' size probes, so a rate-limited request runs nothing.~~ vacuum_journal and clean_package_cache.
 
 ## Policy decisions for the owner
 - Not denied today: ssh.socket / sshd.socket, ifup@*, tailscaled, wg-quick@*. restart_unit is not limited to .service units.
