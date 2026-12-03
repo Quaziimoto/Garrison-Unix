@@ -267,6 +267,90 @@ It is a separate key from the one used for SSH stats.
    (`sudo -u walldeck` because only that user can read the key.) The answer is one JSON
    object: `"ok": true` with the data, or `"ok": false` with why it was refused.
 
+## Caretaker model
+
+The caretaker answers questions with a small model that runs on the Pi itself:
+`llama-server` (from llama.cpp) serving Qwen3.5-2B, as its own service, `walldeck-model`,
+listening on `127.0.0.1:8081` only. The unit caps it at 3 GB of memory, a low CPU weight
+and 3 threads, so the kiosk and walldeck's checks win when the Pi is busy. If the model is
+off, stopped or crashes, the wall keeps working; only the chat says the model is offline.
+
+**In this version the caretaker only looks.** It can read walldeck's state and ask the
+outposts questions, and it changes nothing: no restarts, no cleanups. Answers are slow on a
+Pi 5 (an estimate, not measured: roughly 10 to 60 seconds, longer when it looks at several
+machines). Part 4 will add `install.sh --caretaker`; until then, set it up by hand.
+
+**Not verified yet:** the model's tool calling through llama.cpp's Qwen3.5 chat template
+(`--jinja`, and `enable_thinking: false` sent with each request) has not been tried on the
+real Pi. Please run the first `walldeck ask` below and report what happens.
+
+1. Get a `llama-server` binary for arm64 into `/usr/local/bin`. Either download the
+   Linux arm64 build from the llama.cpp releases page (github.com/ggml-org/llama.cpp,
+   "Releases"; pick the asset for your Pi's OS, and check it ships `llama-server`), or
+   build it on the Pi (see "Build" in the llama.cpp README). Then:
+
+   ```sh
+   sudo install -m 755 path/to/llama-server /usr/local/bin/llama-server
+   llama-server --version
+   ```
+
+   If it came from a release archive, its shared libraries (`*.so`) must sit where the
+   binary can find them, for example in `/usr/local/lib` followed by `sudo ldconfig`.
+
+2. Put a Qwen3.5-2B GGUF (Q4_K_M quantization, about 1.5 GB) at
+   `/usr/local/share/walldeck-model/model.gguf`. Find the repository on Hugging Face yourself
+   (search "Qwen3.5-2B GGUF"; check the file is Q4_K_M) and download it:
+
+   ```sh
+   sudo mkdir -p /usr/local/share/walldeck-model
+   sudo curl -fL -o /usr/local/share/walldeck-model/model.gguf "<the file's download URL from Hugging Face>"
+   sudo chmod 644 /usr/local/share/walldeck-model/model.gguf
+   ```
+
+   The file must be world-readable: the unit runs as a throwaway user (`DynamicUser`).
+
+3. Install and start the unit:
+
+   ```sh
+   sudo cp deploy/walldeck-model.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now walldeck-model
+   ```
+
+4. Check it. The first start loads the model, so give it a minute:
+
+   ```sh
+   curl -s http://127.0.0.1:8081/health
+   systemctl show walldeck-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
+   journalctl -u walldeck-model -n 30
+   ```
+
+5. Turn the chat on in `/etc/walldeck/walldeck.toml`, then
+   restart walldeck:
+
+   ```toml
+   [caretaker]
+   enabled = true
+   ```
+
+   ```sh
+   sudo systemctl restart walldeck
+   ```
+
+6. Ask it something (from the Pi, or use the "Ask the caretaker" card on the settings page):
+
+   ```sh
+   WALLDECK_TOKEN=<the token from /etc/walldeck/env> walldeck ask "is anything wrong?"
+   ```
+
+   (It talks to `http://127.0.0.1:8080` unless you pass `--url` or set `WALLDECK_URL`.)
+   The answer streams to the terminal and the tools it used go to stderr.
+
+To turn it all off: set `enabled = false` (or remove the `[caretaker]` section) and restart
+walldeck, then `sudo systemctl disable --now walldeck-model`. To remove it completely, also
+delete `/etc/systemd/system/walldeck-model.service`, `/usr/local/share/walldeck-model` and
+`/usr/local/bin/llama-server`.
+
 ## What the installer sets up
 
 For reference, or to do it by hand:

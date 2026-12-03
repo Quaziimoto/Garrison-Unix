@@ -78,6 +78,14 @@ enum Cmd {
         #[command(flatten)]
         remote: Remote,
     },
+    /// Ask the caretaker about the homelab (read-only).
+    Ask {
+        /// The question; the words are joined with spaces.
+        #[arg(required = true)]
+        question: Vec<String>,
+        #[command(flatten)]
+        remote: Remote,
+    },
     /// Answer one outpost request: JSON on stdin, one JSON line on stdout. Run by the
     /// caretaker's ssh key on each machine, not by hand.
     #[command(hide = true)]
@@ -345,6 +353,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Ack { id, remote } => remote.client().action(id, "ack").await,
         Cmd::Mute { id, remote } => remote.client().action(id, "mute").await,
         Cmd::Unmute { id, remote } => remote.client().action(id, "unmute").await,
+        Cmd::Ask { question, remote } => remote.client().ask(&question.join(" ")).await,
         Cmd::Outpost => unreachable!("answered before logging starts"),
         Cmd::OutpostCall { host, tool, args } => outpost_call(&path, &host, tool, args).await,
         Cmd::Serve {

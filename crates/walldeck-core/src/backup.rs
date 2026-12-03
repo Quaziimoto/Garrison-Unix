@@ -7,6 +7,12 @@ pub const PREFIX: &str = "walldeck-";
 
 /// "2026-12-01-0330" (UTC), so names sort by time.
 pub fn stamp(unix: u64) -> String {
+    let (y, m, d, hh, mm) = utc(unix);
+    format!("{y:04}-{m:02}-{d:02}-{hh:02}{mm:02}")
+}
+
+/// Year, month, day, hour and minute (UTC) of a unix time.
+pub fn utc(unix: u64) -> (i64, i64, i64, u64, u64) {
     let days = (unix / 86400) as i64;
     let secs = unix % 86400;
     // civil from days (Howard Hinnant)
@@ -19,11 +25,7 @@ pub fn stamp(unix: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}-{:02}{:02}",
-        secs / 3600,
-        secs % 3600 / 60
-    )
+    (y, m, d, secs / 3600, secs % 3600 / 60)
 }
 
 /// Make `<dir>/walldeck-<stamp>/` with the config (if any) and a copy of the database.

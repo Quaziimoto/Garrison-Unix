@@ -6,8 +6,10 @@ use crate::errors::store::{Group, GroupState, Recorded, Store};
 use crate::errors::{ErrorEvent, checkins};
 use crate::state::{ErrorsView, State, now_unix};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
-use tokio::sync::watch;
+use std::time::Duration;
+use tokio::sync::{Semaphore, watch};
 
 /// Holds the state; every change bumps a version that `/api/events` listens to.
 pub struct Hub {
@@ -20,7 +22,14 @@ pub struct Hub {
     logo_dir: OnceLock<PathBuf>,
     /// The walldeck.toml being run, for backups; unset in demo mode.
     config_path: OnceLock<PathBuf>,
+    /// One conversation with the model at a time (chat and, later, incidents).
+    model_gate: Arc<Semaphore>,
+    /// How long a request waits for the model, in milliseconds.
+    model_wait_ms: AtomicU64,
 }
+
+/// How long a request waits for its turn with the model, unless changed.
+pub const MODEL_WAIT: Duration = Duration::from_secs(60);
 
 /// How many error groups the wall gets; the count says if there are more.
 pub const ERRORS_SHOWN: usize = 20;
@@ -47,6 +56,8 @@ impl Hub {
             store: Mutex::new(store),
             logo_dir: OnceLock::new(),
             config_path: OnceLock::new(),
+            model_gate: Arc::new(Semaphore::new(1)),
+            model_wait_ms: AtomicU64::new(MODEL_WAIT.as_millis() as u64),
         });
         hub.refresh_errors();
         hub
@@ -66,6 +77,21 @@ impl Hub {
 
     pub fn config_path(&self) -> Option<&PathBuf> {
         self.config_path.get()
+    }
+
+    /// The one permit for talking to the model.
+    pub fn model_gate(&self) -> Arc<Semaphore> {
+        self.model_gate.clone()
+    }
+
+    /// How long a request waits for [`Hub::model_gate`] before giving up.
+    pub fn model_wait(&self) -> Duration {
+        Duration::from_millis(self.model_wait_ms.load(Ordering::Relaxed))
+    }
+
+    pub fn set_model_wait(&self, d: Duration) {
+        let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        self.model_wait_ms.store(ms, Ordering::Relaxed);
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
