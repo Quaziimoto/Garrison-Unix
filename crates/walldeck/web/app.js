@@ -304,11 +304,11 @@ function caretakerPanel() {
   const p = el("section", "panel caretaker-panel");
   p.style.gridArea = "caretaker";
   const head = el("div", "panel-head");
-  const aside = m.investigating ? el("span", "aside", `looking at ${m.investigating}…`)
-    : m.offline ? el("span", "aside warn", "model offline") : el("span", "aside");
+  const view = WD.caretakerView(m, !!lay.caretakerUnderErrors);
+  const aside = el("span", view.aside.warn ? "aside warn" : "aside", view.aside.text);
   head.append(el("h2", null, "Caretaker"), aside);
   p.append(head);
-  const list = el("div", "err-list care-list");
+  const list = el("div", view.compact ? "err-list care-list compact" : "err-list care-list");
   const rows = [...m.waiting.map((r) => [r, true]), ...m.recent.map((r) => [r, false])];
   if (!rows.length) {
     const calm = el("div", "err-calm");
@@ -327,9 +327,9 @@ function caretakerPanel() {
     row.append(body);
     list.append(row);
   }
-  if (m.more) list.append(el("div", "err-more", `+${m.more} more`));
+  if (m.more && !view.compact) list.append(el("div", "err-more", `+${m.more} more`));
   p.append(list);
-  for (const text of [m.quiet, m.daily]) if (text) p.append(el("div", "err-foot", text));
+  for (const text of view.footers) p.append(el("div", "err-foot", text));
   return p;
 }
 

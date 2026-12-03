@@ -458,3 +458,16 @@ test("caretakerModel shows only the diagnosis part of the recap line", () => {
   const odd = { ...i, line: "something else entirely" };
   assert.equal(WD.caretakerModel(careState({ ...careBase, waiting: [odd] }), 1000).waiting[0].line, "something else entirely");
 });
+
+test("caretakerView folds the extras into the aside and one footer when stacked", () => {
+  const m = { investigating: null, offline: true, more: 3, quiet: "5 routine checks, nothing to do", daily: "Last 24 h: calm" };
+  const v = WD.caretakerView(m, true);
+  assert.equal(v.compact, true);
+  assert.deepEqual(v.aside, { text: "model offline · +3 more", warn: true });
+  assert.deepEqual(v.footers, ["5 routine checks, nothing to do · Last 24 h: calm"]);
+  const w = WD.caretakerView(m, false);
+  assert.deepEqual(w.aside, { text: "model offline", warn: true });
+  assert.deepEqual(w.footers, [m.quiet, m.daily]);
+  assert.deepEqual(WD.caretakerView({ ...m, investigating: "nas", more: 0, quiet: "", daily: null }, true),
+    { compact: true, aside: { text: "looking at nas…", warn: false }, footers: [] });
+});

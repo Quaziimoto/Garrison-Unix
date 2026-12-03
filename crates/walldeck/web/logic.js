@@ -352,6 +352,18 @@
     };
   }
 
+  /**
+   * Header aside and footer lines for the caretaker panel. Stacked under errors there is
+   * room for one footer line and no "+N more" row, so those fold into the aside and one footer.
+   */
+  function caretakerView(m, compact) {
+    const status = m.investigating ? `looking at ${m.investigating}…` : m.offline ? "model offline" : "";
+    const more = compact && m.more ? `+${m.more} more` : "";
+    const aside = { text: [status, more].filter(Boolean).join(" · "), warn: !m.investigating && m.offline };
+    const lines = [m.quiet, m.daily].filter(Boolean);
+    return { compact, aside, footers: compact ? (lines.length ? [lines.join(" · ")] : []) : lines };
+  }
+
   /** Ids that weren't there last time: these pulse once. Nothing pulses on the first load. */
   function freshIds(prevIds, rows) {
     if (prevIds === null) return new Set();
@@ -569,7 +581,7 @@
   const api = {
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
-    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, errorRowsFor, visiblePanels, caretakerModel, freshIds, MAX_ERROR_ROWS,
+    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, errorRowsFor, caretakerView, visiblePanels, caretakerModel, freshIds, MAX_ERROR_ROWS,
     fmtWhen, countdown, teamLine, featured, sportsModel, githubModel, newsModel,
     pixelShift, reloadDue, housekeeping,
   };
