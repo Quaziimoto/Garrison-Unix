@@ -29,6 +29,7 @@ pub const NO_ANSWER: &str = "I couldn't put an answer together. Try asking more 
 /// Most characters of system, history, tool calls and tool results sent to the model.
 /// At about 3 characters a token, with ~1k tokens of tool schemas and 1024 kept for the
 /// answer, this fits llama-server's 8192-token context.
+/// Investigations also carry the conclude schema (about 250 tokens) within this margin.
 pub const PROMPT_CHAR_BUDGET: usize = 18_000;
 
 /// Most characters of chat history kept; older messages are dropped first.

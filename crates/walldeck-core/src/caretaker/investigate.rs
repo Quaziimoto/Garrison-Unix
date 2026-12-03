@@ -10,19 +10,26 @@ use tokio::time::Instant;
 use crate::caretaker::agent::{
     MIN_ROOM, OUT_OF_TIME, SKIPPED, chars, fit_result, room, take_calls,
 };
-use crate::caretaker::model::{Message, Model};
+use crate::caretaker::model::{Message, Model, ModelError};
 use crate::caretaker::records::Outcome;
 use crate::caretaker::toolbox::Toolbox;
 
 /// The tool the model ends an investigation with. Handled here, never by the toolbox.
 pub const CONCLUDE: &str = "conclude";
 
-/// Added before the last turn once the model has used all its tool calls (or its room).
+/// Added before the last turn once the model has used all its tool calls.
 pub const CONCLUDE_NOTE: &str =
     "You have used all your tool calls. Call conclude now with what you found.";
 
-/// Added before the last turn when the model answered without calling a tool.
-pub const NUDGE: &str = "Call conclude now with what you found.";
+/// Added before the last turn when the prompt has no room left for more tool results.
+pub const ROOM_NOTE: &str =
+    "There's no room left for more tool calls. Call conclude now with what you found.";
+
+/// Added after the model's first answer in plain text; the tools are still offered.
+pub const NUDGE: &str = "Use the tools to look, then call conclude. Don't answer in plain text.";
+
+/// Added before the last turn after a second answer in plain text.
+pub const PROSE_NOTE: &str = "Call conclude now with what you found.";
 
 /// The result of a `conclude` call walldeck could not use.
 pub const BAD_CONCLUDE: &str = "conclude needs outcome (recommend, no_action or needs_you) and a diagnosis; recommend also needs a recommendation";
@@ -126,12 +133,23 @@ async fn investigate_within(
     let mut steps: u32 = 0;
     // pushed out by the time spent waiting for the gate
     let mut deadline = Instant::now() + budget;
-    // set when the model answered without a tool call: it gets one more turn
-    let mut nudged = false;
+    // turns the model answered in plain text: the first is nudged, the second ends it
+    let mut prose: u32 = 0;
     loop {
-        let last = nudged || steps >= max_steps || room(used) < MIN_ROOM;
-        if last && !nudged {
-            messages.push(Message::user(CONCLUDE_NOTE));
+        let note = if prose >= 2 {
+            Some(PROSE_NOTE)
+        } else if steps >= max_steps {
+            Some(CONCLUDE_NOTE)
+        } else if room(used) < MIN_ROOM {
+            Some(ROOM_NOTE)
+        } else {
+            None
+        };
+        let last = note.is_some();
+        if let Some(note) = note {
+            let note = Message::user(note);
+            used += chars(&note);
+            messages.push(note);
         }
         let offer = if last { &only_conclude[..] } else { &offered };
         let asked = Instant::now();
@@ -142,6 +160,7 @@ async fn investigate_within(
         drop(permit);
         let turn = match turn {
             Ok(turn) => turn,
+            Err(ModelError::Timeout) => return needs_you(OUT_OF_TIME.into()),
             Err(e) => return needs_you(shorten(&format!("the model failed: {e}"))),
         };
         // a valid conclude ends it at once; nothing else from this turn runs
@@ -157,12 +176,15 @@ async fn investigate_within(
             return needs_you(NO_CONCLUSION.into());
         }
         if turn.tool_calls.is_empty() {
+            prose += 1;
             let assistant = Message::assistant(turn.content);
-            let nudge = Message::user(NUDGE);
-            used += chars(&assistant) + chars(&nudge);
+            used += chars(&assistant);
             messages.push(assistant);
-            messages.push(nudge);
-            nudged = true;
+            if prose == 1 {
+                let nudge = Message::user(NUDGE);
+                used += chars(&nudge);
+                messages.push(nudge);
+            }
             continue;
         }
 
@@ -204,7 +226,13 @@ fn needs_you(diagnosis: String) -> Conclusion {
 /// The conclusion in a `conclude` call's arguments, if they make one.
 fn parse_conclusion(arguments: &str) -> Option<Conclusion> {
     let args: Value = serde_json::from_str(arguments).ok()?;
-    let outcome = Outcome::parse(args.get("outcome")?.as_str()?)?;
+    // only these three: a later outcome (such as fixed) must not slip in through here
+    let outcome = match args.get("outcome")?.as_str()? {
+        "recommend" => Outcome::Recommend,
+        "no_action" => Outcome::NoAction,
+        "needs_you" => Outcome::NeedsYou,
+        _ => return None,
+    };
     let text = |key: &str| {
         let s = args.get(key)?.as_str()?.trim();
         (!s.is_empty()).then(|| shorten(s))
@@ -236,8 +264,9 @@ fn shorten(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::caretaker::model::{ModelError, Role, ToolCall, Turn};
-    use crate::caretaker::toolbox::ToolOutcome;
+    use crate::caretaker::agent::PROMPT_CHAR_BUDGET;
+    use crate::caretaker::model::{Role, ToolCall, Turn};
+    use crate::caretaker::toolbox::{TOOL_RESULT_CHARS, ToolOutcome};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -476,20 +505,107 @@ mod tests {
         let model = FakeModel::scripted(vec![
             Ok(answer("rhel looks fine to me")),
             Ok(answer("really, it is fine")),
+            Ok(answer("it is fine, trust me")),
         ]);
         let c = run(&model, &FakeTools::default(), 8).await;
         assert_eq!(c, needs("the caretaker did not reach a conclusion"));
         assert_eq!(NO_CONCLUSION, "the caretaker did not reach a conclusion");
-        // the second turn may only conclude
         let calls = model.calls();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[1].1, vec![conclude_schema()]);
-        let msgs = &calls[1].0;
+        assert_eq!(calls.len(), 3);
+        // the first answer in prose is nudged, and the tools are still offered
+        let (msgs, offered) = &calls[1];
+        assert_eq!(offered, &vec![read_schemas()[0].clone(), conclude_schema()]);
         assert_eq!(
             msgs[msgs.len() - 2],
             Message::assistant("rhel looks fine to me")
         );
-        assert_eq!(msgs[msgs.len() - 1].role, Role::User);
+        assert_eq!(
+            msgs.last(),
+            Some(&Message::user(
+                "Use the tools to look, then call conclude. Don't answer in plain text."
+            ))
+        );
+        // the second ends it: the last turn may only conclude
+        let (msgs, offered) = &calls[2];
+        assert_eq!(offered, &vec![conclude_schema()]);
+        assert_eq!(
+            msgs[msgs.len() - 2],
+            Message::assistant("really, it is fine")
+        );
+        assert_eq!(msgs.last(), Some(&Message::user(PROSE_NOTE)));
+    }
+
+    #[tokio::test]
+    async fn one_prose_turn_is_forgiven() {
+        let model = FakeModel::scripted(vec![
+            Ok(answer("I think it is the disk")),
+            Ok(one("a", "logs", json!({}))),
+            Ok(one(
+                "b",
+                CONCLUDE,
+                json!({"outcome": "no_action", "diagnosis": "fine"}),
+            )),
+        ]);
+        let tools = FakeTools::default();
+        let c = run(&model, &tools, 8).await;
+        assert_eq!(c.diagnosis, "fine");
+        assert_eq!(tools.seen().len(), 1);
+    }
+
+    struct BigTools;
+
+    impl Toolbox for BigTools {
+        async fn call(&self, _name: &str, _arguments: &str) -> ToolOutcome {
+            ToolOutcome {
+                host: Some("rhel".into()),
+                ok: true,
+                text: "y".repeat(TOOL_RESULT_CHARS),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_room_left_then_only_conclude_is_offered() {
+        let ids: Vec<String> = (0..8).map(|i| format!("c{i}")).collect();
+        let many: Vec<(&str, &str, Value)> = ids
+            .iter()
+            .map(|id| (id.as_str(), "logs", json!({})))
+            .collect();
+        let model = FakeModel::scripted(vec![
+            Ok(calls(&many)),
+            Ok(one(
+                "z",
+                CONCLUDE,
+                json!({"outcome": "needs_you", "diagnosis": "big"}),
+            )),
+        ]);
+        let c = investigate(
+            &model,
+            &BigTools,
+            &Open,
+            &read_schemas(),
+            "SYS".into(),
+            "BRIEF".into(),
+            20,
+            5,
+        )
+        .await;
+        assert_eq!(c, needs("big"));
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2);
+        let (msgs, offered) = &calls[1];
+        assert_eq!(offered, &vec![conclude_schema()]);
+        assert_eq!(
+            msgs.last(),
+            Some(&Message::user(
+                "There's no room left for more tool calls. Call conclude now with what you found."
+            ))
+        );
+        let results: Vec<_> = msgs.iter().filter(|m| m.role == Role::Tool).collect();
+        assert_eq!(results.len(), 8, "every call has a result");
+        assert!(results.iter().any(|m| m.content == SKIPPED));
+        let total: usize = msgs.iter().map(chars).sum();
+        assert!(total <= PROMPT_CHAR_BUDGET + ROOM_NOTE.len(), "{total}");
     }
 
     #[tokio::test]
@@ -655,6 +771,10 @@ mod tests {
             c,
             needs("the model failed: the model is offline (refused).")
         );
+        // running out of time mid-turn reads the same as during a tool call
+        let model = FakeModel::scripted(vec![Err(ModelError::Timeout)]);
+        let c = run(&model, &FakeTools::default(), 8).await;
+        assert_eq!(c, needs("the caretaker ran out of time before finishing"));
     }
 
     #[tokio::test]
