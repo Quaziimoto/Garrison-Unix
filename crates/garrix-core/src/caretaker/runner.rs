@@ -332,7 +332,6 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                     brief,
                     steps,
                     minutes,
-                    fixes,
                 )
                 .await
             });

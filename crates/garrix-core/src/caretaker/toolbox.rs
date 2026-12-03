@@ -51,8 +51,14 @@ pub const REPEAT_WINDOW_SECS: u64 = 86_400;
 /// Why a fix is refused while `[caretaker] fixes` is off.
 const FIXES_OFF: &str = "fixes are turned off";
 
-/// Why the repeat guard refuses a fix.
-const REPEATED: &str = "already fixed 3 times in 24 h; this needs the owner";
+/// Why the repeat guard refuses a fix: `already fixed 3 times in 24 h; this needs the
+/// owner`.
+fn repeated() -> String {
+    format!(
+        "already fixed {REPEAT_LIMIT} times in {} h; this needs the owner",
+        REPEAT_WINDOW_SECS / 3600
+    )
+}
 
 /// Whether `name` is one of the four fix tools.
 pub fn is_fix_tool(name: &str) -> bool {
@@ -238,6 +244,12 @@ impl ToolOutcome {
 /// Runs the model's tool calls. Failures come back as text for the model.
 pub trait Toolbox: Sync {
     fn call(&self, name: &str, arguments: &str) -> impl Future<Output = ToolOutcome> + Send;
+
+    /// Whether fixes are on right now, so the fix tools and the `fixed` outcome may be
+    /// offered and accepted. Off unless a toolbox says otherwise.
+    fn fixes_on(&self) -> bool {
+        false
+    }
 }
 
 /// Sends one request to a machine's outpost.
@@ -581,7 +593,7 @@ impl HubToolbox {
             .store_lenient()
             .fix_count(&host.name, req.name(), unit, since);
         match count {
-            Ok(n) if n >= REPEAT_LIMIT => Some(REPEATED.into()),
+            Ok(n) if n >= REPEAT_LIMIT => Some(repeated()),
             Ok(_) => None,
             // when Garrix cannot tell, it does not fix
             Err(e) => Some(format!("could not check earlier fixes: {e}")),
@@ -625,6 +637,10 @@ fn compact(arguments: &str) -> String {
 }
 
 impl Toolbox for HubToolbox {
+    fn fixes_on(&self) -> bool {
+        self.hub.config().caretaker.fixes
+    }
+
     async fn call(&self, name: &str, arguments: &str) -> ToolOutcome {
         let guard = self.log.map(|(mode, incident)| ActionGuard {
             hub: self.hub.clone(),

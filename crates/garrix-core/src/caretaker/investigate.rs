@@ -102,7 +102,8 @@ pub trait TurnGate: Sync {
 
 /// Looks into one incident: at most `max_steps` tool calls and `max_minutes` of model
 /// time, then the model must conclude. Never fails: every problem ends in `needs_you`.
-/// `fixes` decides whether `fixed` is an outcome the model may conclude with.
+/// The fix tools and the `fixed` outcome are offered and accepted only while
+/// [`Toolbox::fixes_on`] says so; it is read again every turn.
 #[allow(clippy::too_many_arguments)]
 pub async fn investigate(
     model: &impl Model,
@@ -113,7 +114,6 @@ pub async fn investigate(
     brief: String,
     max_steps: u32,
     max_minutes: u32,
-    fixes: bool,
 ) -> Conclusion {
     let budget = Duration::from_secs(u64::from(max_minutes) * 60);
     investigate_within(
@@ -125,7 +125,6 @@ pub async fn investigate(
         brief,
         max_steps,
         budget,
-        fixes,
     )
     .await
 }
@@ -141,16 +140,7 @@ async fn investigate_within(
     brief: String,
     max_steps: u32,
     budget: Duration,
-    fixes: bool,
 ) -> Conclusion {
-    let mut offered = tool_schemas.to_vec();
-    offered.push(conclude_schema(fixes));
-    let only_conclude = [conclude_schema(fixes)];
-    let bad_conclude = if fixes {
-        BAD_CONCLUDE_FIXES
-    } else {
-        BAD_CONCLUDE
-    };
     let mut messages = vec![Message::system(system), Message::user(brief)];
     // characters sent to the model so far, kept within PROMPT_CHAR_BUDGET
     let mut used: usize = messages.iter().map(chars).sum();
@@ -175,17 +165,26 @@ async fn investigate_within(
             used += chars(&note);
             messages.push(note);
         }
-        let offer = if last { &only_conclude[..] } else { &offered };
+        // the switch is read again each turn: once fixes are off, neither the fix
+        // tools nor `fixed` are offered
+        let offer = offer(tool_schemas, last, tools.fixes_on());
         let asked = Instant::now();
         let permit = gate.turn_permit().await;
         deadline += asked.elapsed();
         // the model's text is not shown anywhere; it stays only as the assistant message
-        let turn = model.turn(&messages, offer, deadline, &mut |_| {}).await;
+        let turn = model.turn(&messages, &offer, deadline, &mut |_| {}).await;
         drop(permit);
         let turn = match turn {
             Ok(turn) => turn,
             Err(ModelError::Timeout) => return needs_you(OUT_OF_TIME.into()),
             Err(e) => return needs_you(shorten(&format!("the model failed: {e}"))),
+        };
+        // and again for the answer: `fixed` counts only if fixes are still on
+        let fixes = tools.fixes_on();
+        let bad_conclude = if fixes {
+            BAD_CONCLUDE_FIXES
+        } else {
+            BAD_CONCLUDE
         };
         // a valid conclude ends it at once; nothing else from this turn runs
         if let Some(c) = turn
@@ -248,6 +247,22 @@ async fn investigate_within(
             messages.push(result);
         }
     }
+}
+
+/// What one turn offers: only `conclude` on the last turn, else the tools (without the
+/// fix tools when fixes are off) and `conclude`.
+fn offer(tool_schemas: &[Value], last: bool, fixes: bool) -> Vec<Value> {
+    let mut out: Vec<Value> = if last {
+        Vec::new()
+    } else {
+        tool_schemas
+            .iter()
+            .filter(|t| fixes || !t["function"]["name"].as_str().is_some_and(is_fix_tool))
+            .cloned()
+            .collect()
+    };
+    out.push(conclude_schema(fixes));
+    out
 }
 
 fn needs_you(diagnosis: String) -> Conclusion {
@@ -360,6 +375,7 @@ mod tests {
     #[derive(Default)]
     struct FakeTools {
         seen: Mutex<Vec<(String, String)>>,
+        fixes: bool,
     }
 
     impl FakeTools {
@@ -379,6 +395,10 @@ mod tests {
                 ok: true,
                 text: format!("{name} ok"),
             }
+        }
+
+        fn fixes_on(&self) -> bool {
+            self.fixes
         }
     }
 
@@ -431,15 +451,6 @@ mod tests {
     }
 
     async fn run(model: &FakeModel, tools: &FakeTools, max_steps: u32) -> Conclusion {
-        run_with(model, tools, max_steps, false).await
-    }
-
-    async fn run_with(
-        model: &FakeModel,
-        tools: &FakeTools,
-        max_steps: u32,
-        fixes: bool,
-    ) -> Conclusion {
         investigate(
             model,
             tools,
@@ -449,7 +460,6 @@ mod tests {
             "BRIEF".into(),
             max_steps,
             5,
-            fixes,
         )
         .await
     }
@@ -515,7 +525,7 @@ mod tests {
                 json!({"outcome": "needs_you", "diagnosis": "nginx is down"}),
             )),
         ]);
-        let c = run_with(&model, &FakeTools::default(), 8, false).await;
+        let c = run(&model, &FakeTools::default(), 8).await;
         assert_eq!(c, needs("nginx is down"));
         let calls = model.calls();
         assert_eq!(
@@ -524,11 +534,104 @@ mod tests {
         );
         // with fixes on, the same call ends it and is offered with the tools
         let model = FakeModel::scripted(vec![Ok(one("c1", CONCLUDE, fixed))]);
-        let c = run_with(&model, &FakeTools::default(), 8, true).await;
+        let on = FakeTools {
+            fixes: true,
+            ..FakeTools::default()
+        };
+        let c = run(&model, &on, 8).await;
         assert_eq!(c.outcome, Outcome::Fixed);
         assert_eq!(
             model.calls()[0].1,
             vec![read_schemas()[0].clone(), conclude_schema(true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn fixes_off_mid_investigation_drops_fixed() {
+        use crate::caretaker::records::ActionMode;
+        use crate::caretaker::toolbox::{HubToolbox, OutpostCaller, schemas};
+        use crate::config::{Config, Host};
+        use crate::hub::Hub;
+        use crate::outpost::protocol::{Request, Response};
+        use crate::remote::RunError;
+        use std::pin::Pin;
+        use std::sync::Arc;
+
+        /// Answers, then turns fixes off, as the owner might from the settings page.
+        struct TurnsFixesOff(Mutex<Option<Arc<Hub>>>);
+
+        impl OutpostCaller for TurnsFixesOff {
+            fn call<'a>(
+                &'a self,
+                _host: &'a Host,
+                cfg: &'a Config,
+                _req: &'a Request,
+            ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+                let hub = self.0.lock().unwrap().take().unwrap();
+                let mut off = cfg.clone();
+                off.caretaker.fixes = false;
+                hub.set_config(off);
+                Box::pin(async { Ok(Response::data(json!({"restarted": true}))) })
+            }
+        }
+
+        let cfg: Config = toml::from_str(
+            "[caretaker]\nfixes = true\n\n[[host]]\nname = \"rhel\"\noutpost = true\n",
+        )
+        .unwrap();
+        let hub = Hub::new(cfg.clone(), true);
+        let caller = Arc::new(TurnsFixesOff(Mutex::new(Some(hub.clone()))));
+        let tools = HubToolbox::with_caller(hub.clone(), caller).logging(ActionMode::Auto, Some(1));
+        let fixed = json!({"outcome": "fixed", "diagnosis": "restarted nginx"});
+        let model = FakeModel::scripted(vec![
+            Ok(one(
+                "c1",
+                "restart_unit",
+                json!({"host": "rhel", "unit": "nginx"}),
+            )),
+            Ok(one("c2", CONCLUDE, fixed)),
+            Ok(one(
+                "c3",
+                CONCLUDE,
+                json!({"outcome": "needs_you", "diagnosis": "fixes were turned off"}),
+            )),
+        ]);
+        let offered = schemas(&cfg);
+        let c = investigate(
+            &model,
+            &tools,
+            &Open,
+            &offered,
+            "SYS".into(),
+            "BRIEF".into(),
+            8,
+            5,
+        )
+        .await;
+        assert_eq!(c, needs("fixes were turned off"));
+        let calls = model.calls();
+        assert_eq!(calls.len(), 3);
+        let names = |tools: &[Value]| -> Vec<String> {
+            tools
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // the first turn has the fix tools and `fixed`
+        assert!(names(&calls[0].1).contains(&"restart_unit".to_string()));
+        assert_eq!(calls[0].1.last(), Some(&conclude_schema(true)));
+        // after the switch: neither, and `fixed` was refused
+        for (_, tools) in &calls[1..] {
+            assert!(
+                names(tools).iter().all(|n| !is_fix_tool(n)),
+                "{:?}",
+                names(tools)
+            );
+            assert_eq!(tools.last(), Some(&conclude_schema(false)));
+        }
+        assert_eq!(
+            calls[2].0.last(),
+            Some(&Message::tool_result("c2", BAD_CONCLUDE))
         );
     }
 
@@ -581,7 +684,6 @@ mod tests {
             "BRIEF".into(),
             8,
             Duration::from_millis(100),
-            true,
         );
         let c = tokio::time::timeout(Duration::from_secs(2), c)
             .await
@@ -754,7 +856,6 @@ mod tests {
             "BRIEF".into(),
             20,
             5,
-            false,
         )
         .await;
         assert_eq!(c, needs("big"));
@@ -964,7 +1065,6 @@ mod tests {
             "BRIEF".into(),
             8,
             Duration::from_millis(500),
-            false,
         )
         .await;
         assert_eq!(c.outcome, Outcome::NoAction, "{c:?}");
@@ -984,7 +1084,6 @@ mod tests {
             "BRIEF".into(),
             8,
             Duration::from_millis(200),
-            false,
         );
         let c = tokio::time::timeout(Duration::from_secs(1), c)
             .await
@@ -1019,7 +1118,6 @@ mod tests {
             String::new(),
             1,
             1,
-            false,
         );
         assert_send(&f);
     }

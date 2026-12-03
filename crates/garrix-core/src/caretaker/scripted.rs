@@ -185,6 +185,10 @@ mod tests {
             self.1.lock().unwrap().push(name.to_string());
             self.0.call(name, arguments).await
         }
+
+        fn fixes_on(&self) -> bool {
+            self.0.fixes_on()
+        }
     }
 
     fn brief_for(host: &str) -> String {
@@ -208,7 +212,6 @@ mod tests {
             brief_for(host),
             8,
             5,
-            false,
         )
         .await;
         let calls = tools.1.lock().unwrap().clone();
