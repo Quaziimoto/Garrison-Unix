@@ -87,3 +87,17 @@ test("league labels", () => {
   assert.equal(SM.leagueLabel("soccer/eng.1"), "Premier League");
   assert.equal(SM.leagueLabel("soccer/fra.1"), "soccer/fra.1");
 });
+
+test("caretaker settings round trip keeps the keys the page doesn't edit", () => {
+  const cfg = { display: { panels: ["servers"] }, caretaker: { enabled: false, model_url: "http://127.0.0.1:8081", max_steps: 4, max_minutes: 3, outpost_key: "/k/id", daily_recap: "08:00" } };
+  const out = SM.withCaretaker(cfg, { enabled: true, daily_recap: " 07:30 " });
+  assert.deepEqual(out.caretaker, { ...cfg.caretaker, enabled: true, daily_recap: "07:30" });
+  assert.equal(cfg.caretaker.enabled, false);
+});
+
+test("daily_recap is checked with the server's message", () => {
+  const msg = 'caretaker.daily_recap must be HH:MM (24-hour), like "08:00"';
+  const base = (r) => ({ display: { panels: ["servers"] }, caretaker: { daily_recap: r } });
+  for (const bad of ["8:00", "24:00", "08:60", "", "noon"]) assert.ok(SM.quickProblems(base(bad)).includes(msg), bad);
+  for (const good of ["08:00", "00:00", "23:59"]) assert.ok(!SM.quickProblems(base(good)).includes(msg), good);
+});

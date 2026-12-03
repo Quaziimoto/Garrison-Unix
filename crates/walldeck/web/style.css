@@ -226,3 +226,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .offline-box { position: relative; background: var(--panel); border: 3px solid var(--warn); border-radius: 18px;
   padding: 32px 44px; max-width: 1100px; text-align: center; color: var(--muted); }
 .offline-head { font-size: 48px; font-weight: 600; color: var(--warn); margin-bottom: 10px; }
+
+.panel-head .aside.warn { color: var(--warn); font-weight: 600; }
+.care-row { border-left-color: var(--line); }
+.care-row.waiting { border-left-color: var(--warn); }
+.care-tag { color: var(--faint); }
+.care-tag.needs_you { color: var(--warn); font-weight: 700; }
+.care-tag.recommend { color: var(--warn); }
+.care-list .err-msg { -webkit-line-clamp: 2; }

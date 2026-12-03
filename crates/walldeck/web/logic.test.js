@@ -380,3 +380,45 @@ test("housekeeping line only when something failed", () => {
   assert.equal(WD.housekeeping({ sources: {} }), null);
   assert.equal(WD.housekeeping({ sources: { backup: { last_error: "can't create /mnt/nas" } } }), "Backup failed: can't create /mnt/nas");
 });
+
+const careState = (c) => ({ caretaker: c });
+const careBase = { enabled: true, model_ok: null, investigating: null, waiting: [], recent: [], quiet_24h: 0, daily: null };
+
+test("caretakerModel hides when disabled", () => {
+  assert.equal(WD.caretakerModel(careState({ ...careBase, enabled: false }), 1000).show, false);
+  assert.equal(WD.caretakerModel({}, 1000).show, false);
+  const st = { display: { panels: ["servers", "caretaker"] }, caretaker: { ...careBase, enabled: false } };
+  assert.deepEqual(WD.visiblePanels(st), ["servers"]);
+  st.caretaker.enabled = true;
+  assert.deepEqual(WD.visiblePanels(st), ["servers", "caretaker"]);
+});
+
+test("caretakerModel lists waiting first and counts quiet ones", () => {
+  const w = { id: 1, host: "nas", outcome: "recommend", at: 940, line: "nas: suggestion — nginx keeps failing" };
+  const n = { id: 2, host: "pi", outcome: "needs_you", at: 900, line: "pi: needs you — disk" };
+  const m = WD.caretakerModel(careState({ ...careBase, waiting: [w], recent: [w, n], quiet_24h: 5, daily: "Yesterday: calm" }), 1000);
+  assert.equal(m.show, true);
+  assert.deepEqual(m.waiting.map((r) => [r.id, r.tag, r.when, r.line]), [[1, "suggestion", WD.fmtAgo(60), w.line]]);
+  assert.deepEqual(m.recent.map((r) => [r.id, r.tag, r.when]), [[2, "needs you", WD.fmtAgo(100)]]);
+  assert.equal(m.quiet, "5 routine checks, nothing to do");
+  assert.equal(m.daily, "Yesterday: calm");
+  assert.equal(WD.caretakerModel(careState({ ...careBase, quiet_24h: 0 }), 1000).quiet, "");
+  assert.equal(WD.caretakerModel(careState({ ...careBase, quiet_24h: 1 }), 1000).quiet, "1 routine check, nothing to do");
+});
+
+test("caretakerModel says model offline", () => {
+  assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: false }), 1000).offline, true);
+  assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: null }), 1000).offline, false);
+  assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: true }), 1000).offline, false);
+  assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas" }), 1000).investigating, "nas");
+});
+
+test("layout with caretaker", () => {
+  assert.equal(WD.layout(["servers", "errors", "caretaker"]).areas, '"servers errors" "servers caretaker"');
+  assert.equal(WD.layout(["servers", "errors", "caretaker", "sports", "github", "news"]).areas,
+    '"servers errors sports" "servers caretaker sports" "servers github news"');
+  assert.equal(WD.layout(["servers", "caretaker"]).areas, '"servers caretaker"');
+  const l = WD.layout(["servers", "errors", "caretaker", "sports", "github", "news"]);
+  assert.equal(l.rows.split(" ").length >= 3, true);
+  assert.deepEqual([...l.shown].sort(), ["caretaker", "errors", "github", "news", "servers", "sports"]);
+});

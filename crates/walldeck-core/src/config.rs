@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const PANELS: &[&str] = &["servers", "errors", "sports", "github", "news"];
+pub const PANELS: &[&str] = &["servers", "errors", "caretaker", "sports", "github", "news"];
+
+/// The panels a fresh config shows: the caretaker panel is opt-in.
+pub const DEFAULT_PANELS: &[&str] = &["servers", "errors", "sports", "github", "news"];
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -333,7 +336,7 @@ pub struct Display {
 impl Default for Display {
     fn default() -> Self {
         Display {
-            panels: PANELS.iter().map(|s| s.to_string()).collect(),
+            panels: DEFAULT_PANELS.iter().map(|s| s.to_string()).collect(),
             title: "Homelab".into(),
             scale: 1.0,
             clock: ClockFormat::H12,
@@ -1182,6 +1185,14 @@ mod tests {
         );
         assert!(e.message.contains("isn't a branch name"));
         assert!(e.message.contains("at least 60"));
+    }
+
+    #[test]
+    fn default_panels_leave_out_the_caretaker() {
+        let d = Display::default();
+        assert!(!d.panels.iter().any(|p| p == "caretaker"));
+        assert!(PANELS.contains(&"caretaker"));
+        assert!(parse("[display]\npanels = [\"servers\", \"caretaker\"]\n").is_ok());
     }
 
     #[test]

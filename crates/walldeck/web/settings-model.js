@@ -9,6 +9,7 @@
     sports: "Sports",
     github: "GitHub",
     news: "News",
+    caretaker: "Caretaker",
   };
 
   /** ESPN league paths people are likely to want. Any other ESPN path also works. */
@@ -140,8 +141,20 @@
     for (const f of (cfg.news && cfg.news.feed) || []) {
       if (!/^https?:\/\//.test((f.url || "").trim())) out.push(`News feed "${f.name}" needs an address starting with http:// or https://.`);
     }
+    if (cfg.caretaker && !dailyRecapOk(cfg.caretaker.daily_recap)) out.push(DAILY_RECAP_PROBLEM);
     if (!(cfg.display.panels || []).length) out.push("Turn on at least one panel, or the wall will be empty.");
     return out;
+  }
+
+  const DAILY_RECAP_PROBLEM = 'caretaker.daily_recap must be HH:MM (24-hour), like "08:00"';
+
+  function dailyRecapOk(v) {
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v));
+  }
+
+  /** The config with the editable caretaker fields set; every other [caretaker] key stays. */
+  function withCaretaker(cfg, { enabled, daily_recap }) {
+    return { ...cfg, caretaker: { ...(cfg.caretaker || {}), enabled: !!enabled, daily_recap: String(daily_recap).trim() } };
   }
 
   /** Stable text for "are there unsaved changes?". */
@@ -154,7 +167,7 @@
   const api = {
     TOPICS,
     PANEL_LABELS, LEAGUES, leagueLabel, parsePorts, splitList, move,
-    panelRows, panelsFromRows, cleanHost, newHost, quickProblems, fingerprint,
+    dailyRecapOk, withCaretaker, panelRows, panelsFromRows, cleanHost, newHost, quickProblems, fingerprint,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SM = api;

@@ -102,7 +102,7 @@ function serversPanel() {
   const head = el("div", "panel-head");
   head.append(el("h2", null, "Servers"), el("span", "aside", `${state.hosts.length} hosts`));
   const tiles = el("div", "tiles");
-  const lay = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width);
+  const lay = WD.layout(WD.visiblePanels(state), state.display.servers_width);
   const narrow = lay.serversShareRow;
   const cols = WD.gridColumns(state.hosts.length, narrow);
   tiles.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
@@ -132,7 +132,7 @@ function serversPanel() {
 
 function errorsPanel() {
   // sharing a column with sports (two-column layout) leaves room for two compact rows
-  const lay = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width);
+  const lay = WD.layout(WD.visiblePanels(state), state.display.servers_width);
   const withSports = !lay.threeColumns && lay.shown.includes("sports") && (state.sports || []).length > 0;
   const m = WD.errorsModel(state, now(), withSports ? 2 : WD.MAX_ERROR_ROWS);
   const p = el("section", `panel errors-panel${m.stale ? " stale" : ""}`);
@@ -274,7 +274,7 @@ function githubPanel() {
 const newsPerPage = (lay) => (lay.threeColumns ? 2 : 3);
 
 function newsPanel() {
-  const lay = WD.layout(state.display.panels.filter((x) => WD.IMPLEMENTED.includes(x)), state.display.servers_width);
+  const lay = WD.layout(WD.visiblePanels(state), state.display.servers_width);
   const m = WD.newsModel(state, now(), newsPerPage(lay));
   const p = el("section", `panel news-panel${m.broken ? " stale" : ""}`);
   p.style.gridArea = "news";
@@ -294,12 +294,48 @@ function newsPanel() {
   return p;
 }
 
-const PANELS = { servers: serversPanel, errors: errorsPanel, sports: sportsPanel, github: githubPanel, news: newsPanel };
+const MAX_CARETAKER_ROWS = 5;
+
+function caretakerPanel() {
+  const m = WD.caretakerModel(state, now());
+  const p = el("section", "panel caretaker-panel");
+  p.style.gridArea = "caretaker";
+  const head = el("div", "panel-head");
+  const aside = m.investigating ? el("span", "aside", `looking at ${m.investigating}…`)
+    : m.offline ? el("span", "aside warn", "model offline") : el("span", "aside");
+  head.append(el("h2", null, "Caretaker"), aside);
+  p.append(head);
+  const list = el("div", "err-list care-list");
+  const rows = [...m.waiting.map((r) => [r, true]), ...m.recent.map((r) => [r, false])];
+  if (!rows.length) {
+    const calm = el("div", "err-calm");
+    calm.innerHTML = icon("ok");
+    calm.append(el("span", null, "Nothing needs you"));
+    list.append(calm);
+  }
+  for (const [r, waiting] of rows.slice(0, MAX_CARETAKER_ROWS)) {
+    const row = el("div", `err-row care-row${waiting ? " waiting" : ""}`);
+    const body = el("div", "err-body");
+    const top = el("div", "err-top");
+    top.append(el("span", "err-where", r.host));
+    if (r.tag) top.append(el("span", `care-tag ${r.outcome}`, r.tag));
+    top.append(el("span", "err-when", r.when));
+    body.append(top, el("div", "err-msg", r.line));
+    row.append(body);
+    list.append(row);
+  }
+  if (rows.length > MAX_CARETAKER_ROWS) list.append(el("div", "err-more", `+${rows.length - MAX_CARETAKER_ROWS} more`));
+  p.append(list);
+  for (const text of [m.quiet, m.daily]) if (text) p.append(el("div", "err-foot", text));
+  return p;
+}
+
+const PANELS = { servers: serversPanel, errors: errorsPanel, caretaker: caretakerPanel, sports: sportsPanel, github: githubPanel, news: newsPanel };
 
 function renderGrid() {
   const grid = $("grid");
   if (!state) return grid.replaceChildren();
-  const want = state.display.panels.filter((p) => WD.IMPLEMENTED.includes(p));
+  const want = WD.visiblePanels(state);
   const lay = WD.layout(want, state.display.servers_width);
   grid.style.gridTemplateAreas = lay.areas;
   grid.style.gridTemplateColumns = lay.columns;

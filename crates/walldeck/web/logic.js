@@ -5,7 +5,7 @@
   const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "CHECKING" };
 
   /** Panels the page knows how to draw; later phases add to this. */
-  const IMPLEMENTED = ["servers", "errors", "sports", "github", "news"];
+  const IMPLEMENTED = ["servers", "errors", "caretaker", "sports", "github", "news"];
 
   /** Error rows that fit the panel; the rest are counted as "+N more". */
   const MAX_ERROR_ROWS = 6;
@@ -123,23 +123,28 @@
    */
   function layout(panels, serversWidth = 63) {
     const has = (p) => panels.includes(p);
-    const right = ["errors", "sports"].filter(has);
+    const right = ["errors", "caretaker", "sports"].filter(has);
     let bottom = ["github", "news"].filter(has);
 
     // Servers beside both a right-hand panel and both bottom panels don't fit 1080 rows:
     // three columns instead, servers full height, then errors over GitHub, sports over news.
     if (has("servers") && right.length && bottom.length === 2) {
-      const mid = has("errors") ? "errors" : "github";
+      const stacked = has("errors") && has("caretaker");
+      const mid = has("errors") ? "errors" : has("caretaker") ? "caretaker" : "github";
       const far = has("sports") ? "sports" : "news";
       const serversShare = Math.max(30, serversWidth - 20);
       const rest = (100 - serversShare) / 2;
+      // errors over the caretaker over GitHub in the middle; sports (or news) spans the two top rows
+      const areas = stacked
+        ? `"servers errors ${far}" "servers caretaker ${far}" "servers github news"`
+        : `"servers ${mid} ${far}" "servers github news"`;
       return {
-        areas: `"servers ${mid} ${far}" "servers github news"`,
+        areas,
         columns: `${serversShare}fr ${rest}fr ${rest}fr`,
         // the top row fits errors and sports (sports needs its whole card and team list),
         // up to 60%; GitHub and news share what's left
-        rows: "fit-content(60%) 1fr",
-        shown: ["servers", ...new Set([mid, far, "github", "news"])],
+        rows: stacked ? "fit-content(32%) fit-content(28%) 1fr" : "fit-content(60%) 1fr",
+        shown: ["servers", ...new Set([mid, ...(stacked ? ["caretaker"] : []), far, "github", "news"])],
         serversShareRow: true,
         githubUnderServers: false,
         threeColumns: true,
@@ -286,6 +291,43 @@
       footer = { warn: true, text: `${j.name} journal: ${j.error || (j.last_ok ? `no data since ${fmtClock(j.last_ok)}` : "not started")}` };
     } else footer = { warn: false, text: `Watching ${journals.map((j) => j.name).join(" and ")} journal${journals.length > 1 ? "s" : ""}` };
     return { rows, more, count: view.active_count, footer, stale: journals.length > 0 && broken.length === journals.length };
+  }
+
+  /** Panels to draw: the ones the page knows, and the caretaker only while it's switched on. */
+  function visiblePanels(state) {
+    const on = !!(state.caretaker && state.caretaker.enabled);
+    return state.display.panels.filter((p) => IMPLEMENTED.includes(p) && (p !== "caretaker" || on));
+  }
+
+  const OUTCOME_TAG = { needs_you: "needs you", recommend: "suggestion" };
+
+  /** The caretaker panel: what waits for a person, what was handled, and the quiet count. */
+  function caretakerModel(state, now) {
+    const c = state.caretaker;
+    if (!c || !c.enabled) {
+      return { show: false, offline: false, waiting: [], recent: [], quiet: "", daily: null, investigating: null };
+    }
+    const row = (i) => ({
+      id: i.id,
+      host: i.host,
+      line: i.line,
+      when: fmtAgo(now - i.at),
+      outcome: i.outcome,
+      tag: OUTCOME_TAG[i.outcome] || "",
+    });
+    const waiting = (c.waiting || []).map(row);
+    const seen = new Set(waiting.map((r) => r.id));
+    const recent = (c.recent || []).filter((i) => !seen.has(i.id)).map(row);
+    const n = c.quiet_24h || 0;
+    return {
+      show: true,
+      offline: c.model_ok === false,
+      waiting,
+      recent,
+      quiet: n > 0 ? `${plural(n, "routine check")}, nothing to do` : "",
+      daily: c.daily || null,
+      investigating: c.investigating || null,
+    };
   }
 
   /** Ids that weren't there last time: these pulse once. Nothing pulses on the first load. */
@@ -505,7 +547,7 @@
   const api = {
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
-    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
+    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, visiblePanels, caretakerModel, freshIds, MAX_ERROR_ROWS,
     fmtWhen, countdown, teamLine, featured, sportsModel, githubModel, newsModel,
     pixelShift, reloadDue, housekeeping,
   };
