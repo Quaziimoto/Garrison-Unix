@@ -131,19 +131,23 @@ const OUTPOST_LEDGER: &str = "/var/lib/garrix-outpost/ledger.json";
 /// How long `garrix outpost` waits for its request (the error text says 10 s).
 const OUTPOST_STDIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The env override when set and not root; root always gets the built-in path.
+fn override_path(env: Option<std::ffi::OsString>, default: &str, euid: u32) -> PathBuf {
+    match env {
+        Some(p) if euid != 0 => PathBuf::from(p),
+        _ => PathBuf::from(default),
+    }
+}
+
 /// `garrix outpost`: one request on stdin, exactly one JSON line on stdout, exit 0.
 /// The answer, refusal or error is in the JSON.
 async fn outpost() {
     use garrix_core::outpost::{exec::SystemExec, fix, policy};
     use std::io::{Read, Write};
     // the env overrides are for tests; as root (under sudo) only the built-in paths count
-    let as_root = policy::running_as_root();
-    let path = |var: &str, default: &str| {
-        std::env::var_os(var)
-            .filter(|_| !as_root)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(default))
-    };
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let path = |var: &str, default: &str| override_path(std::env::var_os(var), default, euid);
     // one byte over the limit is enough for parse_request to refuse it as too large
     let limit = protocol::MAX_REQUEST_BYTES as u64 + 1;
     // read on a thread of its own, so a caller that never sends (or never closes
@@ -496,6 +500,19 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use garrix_core::outpost::protocol::Refusal;
+
+    #[test]
+    fn override_path_ignores_env_as_root() {
+        use std::ffi::OsString;
+        let env = || Some(OsString::from("/tmp/x"));
+        assert_eq!(override_path(env(), "/etc/d", 0), PathBuf::from("/etc/d"));
+        assert_eq!(
+            override_path(env(), "/etc/d", 1000),
+            PathBuf::from("/tmp/x")
+        );
+        assert_eq!(override_path(None, "/etc/d", 0), PathBuf::from("/etc/d"));
+        assert_eq!(override_path(None, "/etc/d", 1000), PathBuf::from("/etc/d"));
+    }
 
     #[test]
     fn outpost_log_line_names_tool_unit_outcome_and_done() {

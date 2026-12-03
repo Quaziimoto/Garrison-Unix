@@ -228,7 +228,9 @@ are never restarted or started, whatever the policy says: `sshd.service`, `ssh.s
 `networking.service`, `NetworkManager*`, `dhcpcd*`, `wpa_supplicant*`, `iwd.service`,
 `connman*`, `systemd-*`, `dbus*`, `garrix*`, `getty@*`, `serial-getty@*`, `autovt@*`,
 `user@*`, `display-manager.service`, `gdm.service`, `gdm3.service`, `sddm.service` and
-`lightdm.service` (a trailing `*` matches by prefix). The outpost asks systemd what a
+`lightdm.service`, `ssh.socket`, `sshd.socket`, `tailscaled*`, `wg-quick@*` and `ifup@*`
+(a trailing `*` matches by prefix). Only `.service` units are ever restarted: a timer,
+mount or socket is refused. The outpost asks systemd what a
 name really is first, so an alias of one of these is refused too. Every request is logged to the machine's journal (`journalctl -t garrix-outpost`).
 It is a separate key from the one used for SSH stats.
 
@@ -251,6 +253,9 @@ It is a separate key from the one used for SSH stats.
    `/etc/sudoers.d/garrix-outpost` allowing exactly that one command as root, and
    writes `/etc/garrix-outpost/outpost.toml` with every setting commented out, so the
    defaults apply and fixes are on; set `fixes = false` there to only let it look.
+   The `garrix-outpost` home, its `.ssh` and `authorized_keys` are owned by root (an
+   existing home is fixed on re-run), so the outpost user can change neither its key nor
+   the ledger directory.
    `--outpost-remove` undoes it; add `--purge` to also remove `outpost.toml`. The policy lives in its own directory, writable by root only;
    the outpost refuses every fix if the file or its directory is writable by anyone else.
    If the machine's `sshd_config` has `AllowUsers` or `AllowGroups`, add `garrix-outpost`
