@@ -1,5 +1,7 @@
 # Caretaker: a local AI that keeps the homelab stable
 
+> Renamed 2026-12-03: walldeck is now Garrix. Read walldeck names here by the name map in docs/superpowers/plans/2026-12-03-garrix-rename.md.
+
 Date: 2026-12-02. Status: approved by the owner 2026-12-02.
 
 ## Intent

@@ -20,6 +20,6 @@ jobs:
       - name: Rust tests
         run: cargo test --locked
       - name: Page tests
-        run: node --test crates/walldeck/web/*.test.js
+        run: node --test crates/garrix/web/*.test.js
       - name: Shell syntax
-        run: for f in install.sh scripts/*.sh deploy/*.sh deploy/walldeck-run; do sh -n "$f"; done
+        run: for f in install.sh scripts/*.sh deploy/*.sh deploy/garrix-run; do sh -n "$f"; done
