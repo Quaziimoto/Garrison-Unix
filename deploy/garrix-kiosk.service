@@ -1,11 +1,11 @@
-# /etc/systemd/system/walldeck-kiosk.service on the Pi: Chromium fullscreen on the TV,
+# /etc/systemd/system/garrix-kiosk.service on the Pi: Chromium fullscreen on the TV,
 # inside cage (a one-app Wayland compositor), as the unprivileged "kiosk" user on tty1.
-# Needs /etc/pam.d/cage (deploy/pam-cage) and deploy/kiosk.sh at /usr/local/bin/walldeck-kiosk.
+# Needs /etc/pam.d/cage (deploy/pam-cage) and deploy/kiosk.sh at /usr/local/bin/garrix-kiosk.
 # Untested on the Pi yet; follows the systemd example in cage's wiki.
 [Unit]
-Description=walldeck kiosk (cage + Chromium) on tty1
-After=systemd-user-sessions.service plymouth-quit-wait.service walldeck.service
-Wants=walldeck.service
+Description=garrix kiosk (cage + Chromium) on tty1
+After=systemd-user-sessions.service plymouth-quit-wait.service garrix.service
+Wants=garrix.service
 Before=graphical.target
 ConditionPathExists=/dev/tty1
 Wants=dbus.socket systemd-logind.service
@@ -26,7 +26,7 @@ StandardOutput=journal
 StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
-ExecStart=/usr/bin/cage -d -- /usr/local/bin/walldeck-kiosk
+ExecStart=/usr/bin/cage -d -- /usr/local/bin/garrix-kiosk
 Restart=always
 RestartSec=5
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run once on each machine that should send its errors to walldeck (as root):
+# Run once on each machine that should send its errors to Garrix (as root):
 #   sudo sh send-errors.sh pi-manager        (the Pi's hostname or IP)
 # Works on CachyOS/Arch and RHEL 9 (and Fedora/Debian). Untested on RHEL so far.
 set -eu
@@ -26,7 +26,7 @@ done
 [ -n "$bin" ] || { echo "systemd-journal-upload not found after install"; exit 1; }
 
 mkdir -p /etc/systemd/journal-upload.conf.d
-cat > /etc/systemd/journal-upload.conf.d/walldeck.conf <<CONF
+cat > /etc/systemd/journal-upload.conf.d/garrix.conf <<CONF
 [Upload]
 URL=http://$PI:$PORT
 CONF
@@ -44,7 +44,7 @@ chown -R systemd-journal-upload:systemd-journal-upload "$state_dir" 2>/dev/null 
 systemctl enable --now systemd-journal-upload.service
 sleep 2
 if systemctl is-active --quiet systemd-journal-upload.service; then
-  echo "Sending to http://$PI:$PORT. Test it: logger -p err 'walldeck test from $(hostname)'"
+  echo "Sending to http://$PI:$PORT. Test it: logger -p err 'Garrix test from $(hostname)'"
 else
   echo "systemd-journal-upload did not start:"; journalctl -u systemd-journal-upload -n 20 --no-pager
   echo "On RHEL with SELinux, also check: ausearch -m avc -ts recent | grep journal"

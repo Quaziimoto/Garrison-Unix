@@ -1,26 +1,26 @@
-# /etc/systemd/system/walldeck.service on the Pi.
+# /etc/systemd/system/garrix.service on the Pi.
 # Install: see README.md, "Running on the Pi".
 [Unit]
-Description=walldeck wall TV dashboard
+Description=garrix wall TV dashboard
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-User=walldeck
-Group=walldeck
-ExecStart=/usr/local/bin/walldeck serve --config /etc/walldeck/walldeck.toml
-# Secrets, mode 600: WALLDECK_TOKEN=<long random string> (needed for ingest, check-ins and
+User=garrix
+Group=garrix
+ExecStart=/usr/local/bin/garrix serve --config /etc/garrix/garrix.toml
+# Secrets, mode 600: GARRIX_TOKEN=<long random string> (needed for ingest, check-ins and
 # ack from other machines), PANDASCORE_TOKEN=... (Team Spirit), GITHUB_TOKEN=... (read-only, fine-grained).
-EnvironmentFile=-/etc/walldeck/env
-# errors.db lives in /var/lib/walldeck (STATE_DIRECTORY). Reading journals needs the
-# walldeck user in systemd-journal (and systemd-journal-remote): deploy/pi-journal-remote.sh adds them.
+EnvironmentFile=-/etc/garrix/env
+# errors.db lives in /var/lib/garrix (STATE_DIRECTORY). Reading journals needs the
+# garrix user in systemd-journal (and systemd-journal-remote): deploy/pi-journal-remote.sh adds them.
 Restart=always
 RestartSec=3
-StateDirectory=walldeck
+StateDirectory=garrix
 NoNewPrivileges=yes
 ProtectSystem=strict
-# the settings page saves /etc/walldeck/walldeck.toml (and a .bak next to it)
-ReadWritePaths=/etc/walldeck
+# the settings page saves /etc/garrix/garrix.toml (and a .bak next to it)
+ReadWritePaths=/etc/garrix
 ProtectHome=read-only
 PrivateTmp=yes
 

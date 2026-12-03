@@ -1,15 +1,15 @@
 #!/bin/sh
-# Run a command; if it fails, report it to walldeck with the last lines of its output.
-#   walldeck-run nightly-backup -- /usr/local/bin/backup.sh
+# Run a command; if it fails, report it to garrix with the last lines of its output.
+#   garrix-run nightly-backup -- /usr/local/bin/backup.sh
 # With a [[checkin]] of the same name, success checks in and failure reports a failure.
 # Without one, failures go to /api/ingest.
-# Settings: WALLDECK_URL (default http://pi-manager:8080), WALLDECK_TOKEN.
+# Settings: GARRIX_URL (default http://pi-manager:8080), GARRIX_TOKEN.
 set -u
-name="${1:?usage: walldeck-run <name> -- <command...>}"; shift
+name="${1:?usage: garrix-run <name> -- <command...>}"; shift
 [ "${1:-}" = "--" ] && shift
-url="${WALLDECK_URL:-http://pi-manager:8080}"
+url="${GARRIX_URL:-http://pi-manager:8080}"
 auth=""
-[ -n "${WALLDECK_TOKEN:-}" ] && auth="Authorization: Bearer $WALLDECK_TOKEN"
+[ -n "${GARRIX_TOKEN:-}" ] && auth="Authorization: Bearer $GARRIX_TOKEN"
 
 out="$(mktemp)"; trap 'rm -f "$out"' EXIT
 "$@" >"$out" 2>&1
@@ -27,6 +27,6 @@ if ! post -X POST "$url/api/checkin/$name?status=fail" --data-binary "$msg"; the
   json=$(printf '%s' "$msg" | sed 's/\\/\\\\/g; s/"/\\"/g')
   post -X POST "$url/api/ingest" -H 'content-type: application/json' \
     -d "{\"host\":\"$(hostname)\",\"source\":\"$name\",\"message\":\"$json\"}" \
-    || echo "walldeck-run: could not reach walldeck at $url" >&2
+    || echo "garrix-run: could not reach garrix at $url" >&2
 fi
 exit $code

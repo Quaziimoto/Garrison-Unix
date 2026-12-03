@@ -1,25 +1,25 @@
 #!/bin/sh
-# walldeck installer, for the Pi behind the TV (or any Linux with systemd).
+# Garrix installer, for the Pi behind the TV (or any Linux with systemd).
 #
-#   curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/install.sh | sudo sh -s -- --kiosk
+#   curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/install.sh | sudo sh -s -- --kiosk
 #
 # or from a checkout:  sudo ./install.sh --kiosk
 #
-# Safe to run again: it upgrades walldeck and keeps your settings, token and history.
+# Safe to run again: it upgrades Garrix and keeps your settings, token and history.
 #
 #   --kiosk               boot the TV straight into the wall (Raspberry Pi OS / Debian: cage + Chromium)
 #   --receive-journals    accept errors from your other machines (systemd-journal-remote, port 19532)
 #   --local-only          listen on 127.0.0.1 only (a desk machine); default: the whole LAN
 #   --from-source         build with cargo instead of downloading a release
 #   --version vX.Y.Z      install that release (default: the latest)
-#   --uninstall           remove walldeck (keeps /etc/walldeck and the history; add --purge to remove them)
+#   --uninstall           remove garrix (keeps /etc/garrix and the history; add --purge to remove them)
 #   --root DIR            install into DIR instead of / for staging and tests: no users, no services
 #   --outpost "KEY"       on another machine: let the Pi's caretaker key (ssh-ed25519) run
-#                         `walldeck outpost` here and nothing else (see "Caretaker outposts" in README.md)
-#   --outpost-remove      undo --outpost (keeps /etc/walldeck-outpost/outpost.toml unless --purge)
+#                         `garrix outpost` here and nothing else (see "Caretaker outposts" in README.md)
+#   --outpost-remove      undo --outpost (keeps /etc/garrix-outpost/outpost.toml unless --purge)
 set -eu
 
-REPO="Quaziimoto/walldeck"
+REPO="Quaziimoto/Garrison-Unix"
 KIOSK=0; JOURNALS=0; LOCAL=0; SOURCE=0; VERSION=latest; UNINSTALL=0; PURGE=0; ROOT=""
 OUTPOST_KEY=""; OUTPOST_REMOVE=0
 
@@ -58,15 +58,15 @@ parse_args() {
   if [ -z "$ROOT" ] && [ "$(id -u)" -ne 0 ]; then
     die "run as root: sudo sh install.sh (or --root DIR to stage without root)"
   fi
-  command -v systemctl >/dev/null 2>&1 || [ -n "$ROOT" ] || die "walldeck needs systemd"
+  command -v systemctl >/dev/null 2>&1 || [ -n "$ROOT" ] || die "Garrix needs systemd"
 }
 
 # Paths (all under $ROOT when staging)
-BIN=/usr/local/bin/walldeck
-ETC=/etc/walldeck
-SHARE=/usr/local/share/walldeck
-STATE=/var/lib/walldeck
-UNIT=/etc/systemd/system/walldeck.service
+BIN=/usr/local/bin/garrix
+ETC=/etc/garrix
+SHARE=/usr/local/share/garrix
+STATE=/var/lib/garrix
+UNIT=/etc/systemd/system/garrix.service
 
 arch() {
   case "$(uname -m)" in
@@ -76,7 +76,7 @@ arch() {
   esac
 }
 
-# Fills $SRC with: walldeck (binary), deploy/, walldeck.example.toml
+# Fills $SRC with: garrix (binary), deploy/, garrix.example.toml
 WORK=""; TMP_FILES=""
 cleanup() {
   [ -n "$WORK" ] && rm -rf "$WORK"
@@ -88,44 +88,44 @@ trap cleanup EXIT
 
 checkout_dir() {
   d=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || return 1
-  [ -f "$d/Cargo.toml" ] && [ -d "$d/crates/walldeck" ] && echo "$d"
+  [ -f "$d/Cargo.toml" ] && [ -d "$d/crates/garrix" ] && echo "$d"
 }
 
 build_from() {
   dir="$1"
   command -v cargo >/dev/null 2>&1 || [ -n "${SUDO_USER:-}" ] || die "building needs Rust: https://rustup.rs (or install a release instead of --from-source)"
-  say "Building walldeck from $dir (a few minutes on a Pi)"
+  say "Building Garrix from $dir (a few minutes on a Pi)"
   if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
     # build as the user who ran sudo, with their Rust toolchain; target/ stays theirs
-    su - "$SUDO_USER" -c "cd '$dir' && cargo build --release --locked -p walldeck" || die "build failed"
+    su - "$SUDO_USER" -c "cd '$dir' && cargo build --release --locked -p garrix" || die "build failed"
   else
-    (cd "$dir" && cargo build --release --locked -p walldeck) || die "build failed"
+    (cd "$dir" && cargo build --release --locked -p garrix) || die "build failed"
   fi
   SRC="$WORK/src"; mkdir -p "$SRC"
-  cp "$dir/target/release/walldeck" "$SRC/walldeck"
+  cp "$dir/target/release/garrix" "$SRC/garrix"
   cp -r "$dir/deploy" "$SRC/deploy"
-  cp "$dir/walldeck.example.toml" "$SRC/"
+  cp "$dir/garrix.example.toml" "$SRC/"
 }
 
 download() {
   a=$(arch)
   [ -n "$a" ] || return 1
-  command -v curl >/dev/null 2>&1 || die "curl is needed to download walldeck"
-  if [ -n "${WALLDECK_RELEASE_URL:-}" ]; then
-    base="$WALLDECK_RELEASE_URL"   # a mirror, or a local copy for testing
+  command -v curl >/dev/null 2>&1 || die "curl is needed to download Garrix"
+  if [ -n "${GARRIX_RELEASE_URL:-}" ]; then
+    base="$GARRIX_RELEASE_URL"   # a mirror, or a local copy for testing
   elif [ "$VERSION" = latest ]; then
     base="https://github.com/$REPO/releases/latest/download"
   else
     base="https://github.com/$REPO/releases/download/$VERSION"
   fi
-  name="walldeck-$a-linux.tar.gz"
+  name="garrix-$a-linux.tar.gz"
   say "Downloading $name ($VERSION)"
   curl -fsSL -o "$WORK/$name" "$base/$name" || return 1
   curl -fsSL -o "$WORK/SHA256SUMS" "$base/SHA256SUMS" || die "release has no SHA256SUMS; refusing an unchecked download"
   (cd "$WORK" && grep " $name\$" SHA256SUMS | sha256sum -c - >/dev/null) || die "checksum mismatch for $name"
   tar -xzf "$WORK/$name" -C "$WORK"
-  SRC="$WORK/walldeck"
-  [ -x "$SRC/walldeck" ] || die "release archive is missing the walldeck binary"
+  SRC="$WORK/garrix"
+  [ -x "$SRC/garrix" ] || die "release archive is missing the garrix binary"
 }
 
 get_files() {
@@ -150,26 +150,26 @@ get_files() {
 install_files() {
   say "Installing to ${ROOT:-/}"
   mkdir -p "$ROOT$(dirname $BIN)" "$ROOT$SHARE" "$ROOT$ETC" "$ROOT$STATE" "$ROOT$(dirname $UNIT)"
-  install -m 755 "$SRC/walldeck" "$ROOT$BIN"
+  install -m 755 "$SRC/garrix" "$ROOT$BIN"
   rm -rf "$ROOT$SHARE/deploy"
   cp -r "$SRC/deploy" "$ROOT$SHARE/deploy"
-  install -m 644 "$SRC/walldeck.example.toml" "$ROOT$SHARE/walldeck.example.toml"
-  install -m 644 "$SRC/deploy/walldeck.service" "$ROOT$UNIT"
+  install -m 644 "$SRC/garrix.example.toml" "$ROOT$SHARE/garrix.example.toml"
+  install -m 644 "$SRC/deploy/garrix.service" "$ROOT$UNIT"
 }
 
 setup_user() {
-  if ! id walldeck >/dev/null 2>&1; then
-    say "Creating the walldeck system user"
-    sys useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin walldeck
+  if ! id garrix >/dev/null 2>&1; then
+    say "Creating the garrix system user"
+    sys useradd --system --home-dir "$STATE" --shell /usr/sbin/nologin garrix
   fi
   # reading this machine's journal (errors panel)
-  if getent group systemd-journal >/dev/null 2>&1; then sys usermod -aG systemd-journal walldeck; fi
+  if getent group systemd-journal >/dev/null 2>&1; then sys usermod -aG systemd-journal garrix; fi
 }
 
 setup_config() {
-  cfg="$ROOT$ETC/walldeck.toml"
+  cfg="$ROOT$ETC/garrix.toml"
   if [ -f "$cfg" ]; then
-    say "Keeping your settings in $ETC/walldeck.toml"
+    say "Keeping your settings in $ETC/garrix.toml"
   else
     listen="0.0.0.0:8080"; [ "$LOCAL" -eq 1 ] && listen="127.0.0.1:8080"
     set -- init --starter --listen "$listen" -c "$cfg"
@@ -182,9 +182,9 @@ setup_config() {
     token=$(head -c 24 /dev/urandom | base64 | tr -d '+/=\n')
     umask 077
     cat > "$env" <<EOF
-# Secrets for walldeck (read by systemd; keep this file mode 600).
+# Secrets for Garrix (read by systemd; keep this file mode 600).
 # Needed to save settings, report errors and acknowledge them from other machines:
-WALLDECK_TOKEN=$token
+GARRIX_TOKEN=$token
 # Optional: private repos and pull requests (fine-grained, read-only: Actions + Pull requests)
 #GITHUB_TOKEN=
 # Optional: esports teams (free account at pandascore.co)
@@ -194,18 +194,18 @@ EOF
     NEW_TOKEN="$token"
   fi
   chmod 600 "$env"
-  sys chown -R walldeck:walldeck "$ROOT$ETC" "$ROOT$STATE"
+  sys chown -R garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
   sys chown root:root "$env"
 }
 
 start_service() {
   sys systemctl daemon-reload
-  if [ -z "$ROOT" ] && systemctl is-active --quiet walldeck; then
-    say "Restarting walldeck"
-    systemctl restart walldeck
+  if [ -z "$ROOT" ] && systemctl is-active --quiet garrix; then
+    say "Restarting Garrix"
+    systemctl restart garrix
   else
-    say "Starting walldeck"
-    sys systemctl enable --now walldeck
+    say "Starting Garrix"
+    sys systemctl enable --now garrix
   fi
 }
 
@@ -220,13 +220,13 @@ setup_kiosk() {
     id kiosk >/dev/null 2>&1 || useradd --create-home --groups video,render,input kiosk
   fi
   mkdir -p "$ROOT/etc/pam.d" "$ROOT/usr/local/bin"
-  install -m 755 "$SRC/deploy/kiosk.sh" "$ROOT/usr/local/bin/walldeck-kiosk"
+  install -m 755 "$SRC/deploy/kiosk.sh" "$ROOT/usr/local/bin/garrix-kiosk"
   install -m 644 "$SRC/deploy/pam-cage" "$ROOT/etc/pam.d/cage"
-  install -m 644 "$SRC/deploy/walldeck-kiosk.service" "$ROOT/etc/systemd/system/walldeck-kiosk.service"
+  install -m 644 "$SRC/deploy/garrix-kiosk.service" "$ROOT/etc/systemd/system/garrix-kiosk.service"
   sys systemctl daemon-reload
   sys systemctl set-default graphical.target
-  sys systemctl enable walldeck-kiosk
-  KIOSK_NOTE="The TV switches to the wall on the next boot (or now: sudo systemctl start walldeck-kiosk)."
+  sys systemctl enable garrix-kiosk
+  KIOSK_NOTE="The TV switches to the wall on the next boot (or now: sudo systemctl start garrix-kiosk)."
 }
 
 setup_journals() {
@@ -235,17 +235,17 @@ setup_journals() {
 }
 
 uninstall() {
-  say "Removing walldeck"
-  for u in walldeck-kiosk walldeck; do
+  say "Removing Garrix"
+  for u in garrix-kiosk garrix; do
     sys systemctl disable --now "$u" 2>/dev/null || true
   done
-  rm -f "$ROOT$BIN" "$ROOT$UNIT" "$ROOT/etc/systemd/system/walldeck-kiosk.service" \
-    "$ROOT/usr/local/bin/walldeck-kiosk" "$ROOT/etc/pam.d/cage"
+  rm -f "$ROOT$BIN" "$ROOT$UNIT" "$ROOT/etc/systemd/system/garrix-kiosk.service" \
+    "$ROOT/usr/local/bin/garrix-kiosk" "$ROOT/etc/pam.d/cage"
   rm -rf "$ROOT$SHARE"
   sys systemctl daemon-reload
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$ROOT$ETC" "$ROOT$STATE"
-    sys userdel walldeck 2>/dev/null || true
+    sys userdel garrix 2>/dev/null || true
     say "Removed settings and history too"
   else
     say "Kept $ETC and $STATE (run again with --uninstall --purge to remove them)"
@@ -256,14 +256,14 @@ summary() {
   ip=$(hostname -I 2>/dev/null | awk '{print $1}'); [ -n "$ip" ] || ip=$(hostname)
   [ "$LOCAL" -eq 1 ] && ip=127.0.0.1
   echo
-  say "walldeck is running"
+  say "Garrix is running"
   echo "   Wall:      http://$ip:8080/tv/"
   echo "   Settings:  http://$ip:8080/settings     (servers, teams, feeds, look)"
   if [ -n "${NEW_TOKEN:-}" ]; then
     echo "   Token:     $NEW_TOKEN"
     echo "              (the settings page asks for it; it's also in $ETC/env)"
   fi
-  echo "   Logs:      journalctl -u walldeck -f"
+  echo "   Logs:      journalctl -u garrix -f"
   [ -n "${KIOSK_NOTE:-}" ] && echo "   $KIOSK_NOTE"
   if [ "$JOURNALS" -eq 1 ]; then
     echo
@@ -273,15 +273,15 @@ summary() {
 }
 
 # --- Outposts: let the Pi's caretaker reach this machine -------------------------------
-# The caretaker key may run `walldeck outpost` as root and nothing else: the forced command
+# The caretaker key may run `garrix outpost` as root and nothing else: the forced command
 # in authorized_keys picks the program, `restrict` takes away shells, ptys and forwarding,
 # and the sudoers line allows exactly that one command line (sudo's env_reset stays on).
-OUTPOST_USER=walldeck-outpost
-OUTPOST_HOME=/var/lib/walldeck-outpost
-OUTPOST_SUDOERS=/etc/sudoers.d/walldeck-outpost
-# its own root-only directory: /etc/walldeck is writable by the walldeck service user,
+OUTPOST_USER=garrix-outpost
+OUTPOST_HOME=/var/lib/garrix-outpost
+OUTPOST_SUDOERS=/etc/sudoers.d/garrix-outpost
+# its own root-only directory: /etc/garrix is writable by the garrix service user,
 # and the outpost (as root) refuses a policy anyone but root could have written
-OUTPOST_ETC=/etc/walldeck-outpost
+OUTPOST_ETC=/etc/garrix-outpost
 OUTPOST_POLICY=$OUTPOST_ETC/outpost.toml
 
 # One ssh-ed25519 public key on one line, no quotes (it must not break out of the options).
@@ -293,7 +293,7 @@ check_outpost_key() {
     die "--outpost: the key has control characters in it"
   fi
   printf '%s\n' "$1" | LC_ALL=C grep -Eqx 'ssh-ed25519 [A-Za-z0-9+/=]+( [^"]*)?' \
-    || die "--outpost needs one ssh-ed25519 public key, like \"ssh-ed25519 AAAA... walldeck-caretaker\" (no quotes inside)"
+    || die "--outpost needs one ssh-ed25519 public key, like \"ssh-ed25519 AAAA... garrix-caretaker\" (no quotes inside)"
 }
 
 # The outpost user, as passwd has it: home and shell must be ours, or we leave it alone.
@@ -316,7 +316,7 @@ setup_outpost() {
   get_files
   say "Installing $BIN"
   mkdir -p "$(dirname $BIN)"
-  install -m 755 -o root -g root "$SRC/walldeck" "$BIN"
+  install -m 755 -o root -g root "$SRC/garrix" "$BIN"
 
   if ! id "$OUTPOST_USER" >/dev/null 2>&1; then
     say "Creating the $OUTPOST_USER system user"
@@ -336,19 +336,19 @@ setup_outpost() {
   chown root:root "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
   chmod 755 "$OUTPOST_HOME" "$OUTPOST_HOME/.ssh"
 
-  say "Letting the caretaker key run walldeck outpost (and nothing else)"
+  say "Letting the caretaker key run garrix outpost (and nothing else)"
   keys=$(mktemp "$OUTPOST_HOME/.ssh/.authorized_keys.XXXXXX") || die "can't write in $OUTPOST_HOME/.ssh"
   TMP_FILES="$TMP_FILES $keys"
-  printf '%s\n' "restrict,command=\"sudo -n /usr/local/bin/walldeck outpost\" $OUTPOST_KEY" > "$keys"
+  printf '%s\n' "restrict,command=\"sudo -n /usr/local/bin/garrix outpost\" $OUTPOST_KEY" > "$keys"
   chown root:root "$keys"
   chmod 644 "$keys"
   mv -f "$keys" "$OUTPOST_HOME/.ssh/authorized_keys"
 
   # sudo reads every file in /etc/sudoers.d without a dot in its name: write a dotted
   # temp file, check it, and only then move it into place
-  rules=$(mktemp /etc/sudoers.d/.walldeck-outpost.XXXXXX) || die "can't write in /etc/sudoers.d"
+  rules=$(mktemp /etc/sudoers.d/.garrix-outpost.XXXXXX) || die "can't write in /etc/sudoers.d"
   TMP_FILES="$TMP_FILES $rules"
-  printf '%s\n' 'walldeck-outpost ALL=(root) NOPASSWD: /usr/local/bin/walldeck outpost' > "$rules"
+  printf '%s\n' 'garrix-outpost ALL=(root) NOPASSWD: /usr/local/bin/garrix outpost' > "$rules"
   chown root:root "$rules"
   chmod 440 "$rules"
   if ! visudo -cf "$rules" >/dev/null; then
@@ -370,7 +370,7 @@ setup_outpost() {
   else
     umask 022
     cat > "$OUTPOST_POLICY" <<'EOF'
-# What the walldeck caretaker may fix on this machine (`walldeck outpost`).
+# What the garrix caretaker may fix on this machine (`garrix outpost`).
 #
 # FIXES ARE ON BY DEFAULT. With nothing set here, the caretaker may (as root, rate-limited)
 # restart a failed unit, vacuum the journal down to 500M and clean the package cache.
@@ -383,7 +383,7 @@ setup_outpost() {
 # The built-in deny list always applies and nothing here can lift it. Never restarted
 # or started (a trailing * matches by prefix; aliases are resolved and checked too):
 #   sshd.service, ssh.service, networking.service, NetworkManager*, dhcpcd*,
-#   wpa_supplicant*, iwd.service, connman*, systemd-*, dbus*, walldeck*, getty@*,
+#   wpa_supplicant*, iwd.service, connman*, systemd-*, dbus*, garrix*, getty@*,
 #   serial-getty@*, autovt@*, user@*, display-manager.service, gdm.service,
 #   gdm3.service, sddm.service, lightdm.service
 
@@ -409,13 +409,13 @@ EOF
   fi
 
   echo
-  say "Outpost ready. From the Pi: walldeck outpost-call <this host's name in walldeck.toml> overview"
-  echo "   First set outpost = true on this machine's [[host]] in the Pi's /etc/walldeck/walldeck.toml."
+  say "Outpost ready. From the Pi: garrix outpost-call <this host's name in garrix.toml> overview"
+  echo "   First set outpost = true on this machine's [[host]] in the Pi's /etc/garrix/garrix.toml."
   echo "   Undo: sudo sh install.sh --outpost-remove"
 }
 
 remove_outpost() {
-  say "Removing the walldeck outpost"
+  say "Removing the garrix outpost"
   rm -f "$OUTPOST_SUDOERS"
   if id "$OUTPOST_USER" >/dev/null 2>&1; then
     check_outpost_user
@@ -442,7 +442,7 @@ remove_outpost() {
   elif [ -f "$OUTPOST_POLICY" ]; then
     say "Kept $OUTPOST_POLICY (run again with --outpost-remove --purge to remove it)"
   fi
-  echo "   $BIN stays (remove it with --uninstall if walldeck itself isn't used here)."
+  echo "   $BIN stays (remove it with --uninstall if Garrix itself isn't used here)."
   echo "   On the Pi: set outpost = false (or remove it) on this machine's [[host]]."
 }
 
