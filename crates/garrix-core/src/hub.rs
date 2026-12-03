@@ -294,7 +294,10 @@ impl Hub {
                 .iter()
                 .filter(|i| {
                     i.state == IncidentState::Closed
-                        && matches!(i.outcome, Some(Outcome::Recommend | Outcome::NeedsYou))
+                        && matches!(
+                            i.outcome,
+                            Some(Outcome::Recommend | Outcome::NeedsYou | Outcome::Fixed)
+                        )
                         && !all_waiting.iter().any(|w| w.id == i.id)
                 })
                 .take(CARETAKER_LINES)

@@ -303,8 +303,8 @@
     return state.display.panels.filter((p) => IMPLEMENTED.includes(p) && (p !== "caretaker" || on));
   }
 
-  const OUTCOME_WORD = { needs_you: "needs you", recommend: "suggestion", no_action: "nothing to do" };
-  const OUTCOME_TAG = { needs_you: "needs you", recommend: "suggestion" };
+  const OUTCOME_WORD = { needs_you: "needs you", recommend: "suggestion", no_action: "nothing to do", fixed: "fixed" };
+  const OUTCOME_TAG = { needs_you: "needs you", recommend: "suggestion", fixed: "fixed" };
 
   /** A recap's first line is "{host}: {word} — {diagnosis}"; the row shows host and tag itself. */
   function diagnosisOf(i) {

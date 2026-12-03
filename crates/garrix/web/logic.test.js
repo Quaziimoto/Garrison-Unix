@@ -406,6 +406,12 @@ test("caretakerModel lists waiting first and counts quiet ones", () => {
   assert.equal(WD.caretakerModel(careState({ ...careBase, quiet_24h: 1 }), 1000).quiet, "1 routine check, nothing to do");
 });
 
+test("caretakerModel tags fixed rows and diagnosisOf strips the prefix", () => {
+  const f = { id: 3, host: "h", outcome: "fixed", at: 900, line: "h: fixed — restarted nginx" };
+  const m = WD.caretakerModel(careState({ ...careBase, recent: [f] }), 1000);
+  assert.deepEqual(m.recent.map((r) => [r.id, r.tag, r.line]), [[3, "fixed", "restarted nginx"]]);
+});
+
 test("caretakerModel says model offline", () => {
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: false }), 1000).offline, true);
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: null }), 1000).offline, false);

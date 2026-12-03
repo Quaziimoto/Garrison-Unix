@@ -203,3 +203,4 @@ keep = 7
 # max_steps = 8                         # most tool calls per question (1 to 20)
 # max_minutes = 5                       # longest one question may take (1 to 30)
 # daily_recap = "08:00"                 # when the wall's daily summary is written (local HH:MM)
+# fixes = false                         # let it restart failed services, free disk space and rerun missed jobs; check the model with `garrix eval` first

@@ -235,4 +235,5 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .care-tag { color: var(--faint); }
 .care-tag.needs_you { color: var(--warn); font-weight: 700; }
 .care-tag.recommend { color: var(--warn); }
+.care-tag.fixed { color: var(--ok, var(--faint)); }
 .care-list .err-msg { -webkit-line-clamp: 2; }

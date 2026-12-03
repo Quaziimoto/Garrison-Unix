@@ -17,6 +17,7 @@ pub enum Outcome {
     Recommend,
     NoAction,
     NeedsYou,
+    Fixed,
 }
 
 impl Outcome {
@@ -25,6 +26,7 @@ impl Outcome {
             Outcome::Recommend => "recommend",
             Outcome::NoAction => "no_action",
             Outcome::NeedsYou => "needs_you",
+            Outcome::Fixed => "fixed",
         }
     }
     pub fn parse(s: &str) -> Option<Outcome> {
@@ -32,6 +34,7 @@ impl Outcome {
             "recommend" => Some(Outcome::Recommend),
             "no_action" => Some(Outcome::NoAction),
             "needs_you" => Some(Outcome::NeedsYou),
+            "fixed" => Some(Outcome::Fixed),
             _ => None,
         }
     }
@@ -408,6 +411,7 @@ pub fn recap_text(inc: &Incident, actions: &[Action]) -> String {
         Some(Outcome::Recommend) => "suggestion",
         Some(Outcome::NoAction) => "nothing to do",
         Some(Outcome::NeedsYou) => "needs you",
+        Some(Outcome::Fixed) => "fixed",
         None => "open",
     };
     let mut seen: Vec<(String, u32)> = Vec::new();
@@ -481,6 +485,22 @@ mod tests {
             ok,
             result: "r",
         }
+    }
+
+    #[test]
+    fn fixed_round_trips() {
+        assert_eq!(Outcome::parse("fixed"), Some(Outcome::Fixed));
+        assert_eq!(Outcome::Fixed.as_str(), "fixed");
+    }
+
+    #[test]
+    fn fixed_is_not_waiting() {
+        let mut s = Store::in_memory();
+        let id = s.open_incident("web", "nginx failed", 100).unwrap();
+        s.start_incident(id, 110).unwrap();
+        s.close_incident(id, 120, Outcome::Fixed, "restarted nginx", None, "r")
+            .unwrap();
+        assert!(s.waiting_on_owner(0).unwrap().is_empty());
     }
 
     #[test]

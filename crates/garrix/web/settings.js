@@ -277,11 +277,12 @@ function newsSection() {
 }
 
 function caretakerSection() {
-  return section("Caretaker", "A local model that looks into trouble on its own and tells you what it found. It only reads; it never fixes anything.", () => {
+  return section("Caretaker", "A local model that looks into trouble on its own and tells you what it found. It only reads unless you let it fix things below.", () => {
     const ct = draft.caretaker;
     return [
       el("div", { class: "grid" },
-        el("div", {}, checkbox("Turn the caretaker on", ct.enabled, (v) => (ct.enabled = v))),
+        el("div", {}, checkbox("Turn the caretaker on", ct.enabled, (v) => (ct.enabled = v)),
+          checkbox("Let it fix things on its own (restart failed services, free disk space, rerun missed jobs)", ct.fixes, (v) => (ct.fixes = v))),
         field("Daily summary at", text(ct.daily_recap, (v) => (ct.daily_recap = v), { placeholder: "08:00" }),
           "Local time, 24-hour HH:MM.")),
     ];

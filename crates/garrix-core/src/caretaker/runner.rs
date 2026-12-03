@@ -455,18 +455,22 @@ pub async fn follow_caretaker(hub: Arc<Hub>) {
 /// The wall's daily summary line.
 pub fn daily_text(counts: &BTreeMap<String, u64>, waiting: usize) -> String {
     let n = |k: Outcome| counts.get(k.as_str()).copied().unwrap_or(0);
-    let (needs, rec, quiet) = (
+    let (needs, rec, quiet, fixed) = (
         n(Outcome::NeedsYou),
         n(Outcome::Recommend),
         n(Outcome::NoAction),
+        n(Outcome::Fixed),
     );
-    let total = needs + rec + quiet;
+    let total = needs + rec + quiet + fixed;
     let mut out = if total == 0 {
         "Last 24 h: nothing came up.".to_string()
     } else {
         let mut parts = Vec::new();
         if needs > 0 {
             parts.push(format!("{needs} needs you"));
+        }
+        if fixed > 0 {
+            parts.push(format!("{fixed} fixed"));
         }
         if rec > 0 {
             let s = if rec == 1 { "" } else { "s" };
@@ -861,6 +865,17 @@ mod tests {
         assert_eq!(inc.state, IncidentState::Closed);
         assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
         task.abort();
+    }
+
+    #[test]
+    fn daily_text_counts_fixed() {
+        let counts: BTreeMap<String, u64> = [("fixed", 1), ("needs_you", 1)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let t = daily_text(&counts, 0);
+        assert!(t.contains("1 fixed"), "{t}");
+        assert!(t.contains("2 looked at"), "{t}");
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub struct Caretaker {
     pub outpost_key: PathBuf,
     /// When the wall's daily summary is written, local time `HH:MM`.
     pub daily_recap: String,
+    /// Whether the caretaker may apply safe fixes itself.
+    pub fixes: bool,
 }
 
 impl Caretaker {
@@ -73,6 +75,7 @@ impl Default for Caretaker {
             max_minutes: 5,
             outpost_key: PathBuf::from("/var/lib/garrix/caretaker_key"),
             daily_recap: "08:00".into(),
+            fixes: false,
         }
     }
 }
@@ -949,6 +952,22 @@ mod tests {
         assert_eq!(back, c);
         assert!(parse("[caretaker]\noutpost_key = \"/k\"\n").is_ok());
         assert!(parse("[caretaker]\nkey = \"/k\"\n").is_err());
+    }
+
+    #[test]
+    fn fixes_defaults_off() {
+        assert!(
+            !parse("[caretaker]\nenabled = true\n")
+                .unwrap()
+                .caretaker
+                .fixes
+        );
+        assert!(
+            parse("[caretaker]\nfixes = true\n")
+                .unwrap()
+                .caretaker
+                .fixes
+        );
     }
 
     #[test]
