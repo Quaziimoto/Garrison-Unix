@@ -17,10 +17,11 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use walldeck_core::caretaker::agent::{ChatEvent, Limits, run_chat};
-use walldeck_core::caretaker::model::{LlamaModel, Message};
+use walldeck_core::caretaker::model::Message;
 use walldeck_core::caretaker::prompt::system_message;
 use walldeck_core::caretaker::records::ActionMode;
 use walldeck_core::caretaker::runner::daily_text;
+use walldeck_core::caretaker::scripted::model_for;
 use walldeck_core::caretaker::toolbox::{HubToolbox, schemas};
 use walldeck_core::errors::store::GroupState;
 use walldeck_core::errors::{ErrorEvent, Level};
@@ -571,8 +572,8 @@ async fn ask(
     tokio::spawn(async move {
         // held until the chat ends, including when the client leaves
         let _permit = permit;
-        let model = LlamaModel::new(&cfg.caretaker.model_url);
-        let tools = HubToolbox::new(hub).logging(ActionMode::Chat, None);
+        let model = model_for(&hub);
+        let tools = HubToolbox::for_hub(hub).logging(ActionMode::Chat, None);
         run_chat(
             &model,
             &tools,

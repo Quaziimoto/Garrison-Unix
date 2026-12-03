@@ -189,7 +189,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .team-line.off .tl-sub { color: var(--warn); }
 
 /* github panel */
-.gh-list { flex: 1; min-height: 0; display: grid; grid-auto-rows: min-content; gap: 6px; overflow: hidden; }
+.gh-list { flex: 1; min-height: 0; display: flex; flex-direction: column; flex-wrap: wrap; align-content: flex-start; row-gap: 6px; overflow: hidden; }
+/* rows that don't fit wrap into a column out of sight, so none shows half */
+.gh-list > * { width: 100%; }
 .gh-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto auto; align-items: center; column-gap: 14px; }
 .gh-row .gh-detail { grid-column: 2 / -1; font-size: 22px; }
 .gh-icon svg { width: 28px; height: 28px; display: block; }

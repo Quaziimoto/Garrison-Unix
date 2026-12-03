@@ -486,3 +486,35 @@ async fn summary_counts_last_day() {
     assert_eq!(v["waiting"].as_array().unwrap().len(), 1);
     assert_eq!(v["waiting"][0]["line"], "pi: look");
 }
+
+#[tokio::test]
+async fn demo_ask_streams_scripted_answer() {
+    // no fake model server: the demo never calls one
+    let mut cfg =
+        walldeck_core::demo::config(Config::default(), walldeck_core::demo::Scenario::Mixed);
+    cfg.caretaker.model_url = "http://127.0.0.1:1".into();
+    let h = Hub::new(cfg, true);
+    walldeck_core::demo::tick(&h, walldeck_core::demo::Scenario::Mixed, 0.0);
+    walldeck_core::demo::tick(&h, walldeck_core::demo::Scenario::Mixed, 2.0);
+    let base = serve(h.clone(), None).await;
+    let r = post_ask(&base, &ask_body("how are things?")).await;
+    assert_eq!(r.status(), 200);
+    let evs = events(r).await;
+    let names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["tool", "text", "text", "text", "done"], "{evs:?}");
+    assert_eq!(evs[0].1["tool"], "homelab_status");
+    let text: String = evs
+        .iter()
+        .filter(|(n, _)| n == "text")
+        .map(|(_, d)| d["delta"].as_str().unwrap())
+        .collect();
+    let n = h.snapshot().hosts.len();
+    assert!(
+        text.starts_with(&format!("Demo mode: walldeck sees {n} hosts, ")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Ask the real model on the Pi for more."),
+        "{text}"
+    );
+}

@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use tokio::task::JoinHandle;
 
 /// The running collector tasks; dropping it stops them.
-pub struct Collectors(Vec<JoinHandle<()>>);
+pub struct Collectors(pub(crate) Vec<JoinHandle<()>>);
 
 impl Drop for Collectors {
     fn drop(&mut self) {
@@ -117,7 +117,7 @@ fn stamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
 /// Run collectors and reload them whenever `path` changes. Never returns.
 pub async fn run(hub: Arc<Hub>, path: PathBuf) {
     // one caretaker for the whole run: it follows `[caretaker] enabled` itself, so a
-    // reload never interrupts it (demo mode never gets here: no fake data looked into)
+    // reload never interrupts it (demo mode starts its own in `demo::run`)
     let _caretaker = Collectors(vec![tokio::spawn(
         crate::caretaker::runner::follow_caretaker(hub.clone()),
     )]);

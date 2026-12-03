@@ -213,6 +213,69 @@ impl OutpostCaller for SshCaller {
     }
 }
 
+/// The demo's outposts: canned answers shaped like the real ones, so nothing is asked of a
+/// real machine.
+struct DemoCaller;
+
+impl DemoCaller {
+    fn answer(host: &Host, req: &Request) -> Response {
+        match req {
+            Request::Overview => Response::data(json!({
+                "uptime_secs": 86_400 * 5 + 4_321,
+                "load": [3.9, 3.4, 2.7],
+                "mem_total_kb": 16_384_000,
+                "mem_avail_kb": 1_310_720,
+                "swap_total_kb": 4_194_304,
+                "swap_free_kb": 1_048_576,
+                "disks": [
+                    {"mount": "/", "used_kb": 440_000_000, "size_kb": 500_000_000, "used_pct": 88},
+                ],
+                "failed_units": ["php-fpm.service"],
+                "failed_units_error": null,
+            })),
+            Request::UnitStatus { unit } => Response::data(json!({
+                "Id": unit,
+                "LoadState": "loaded",
+                "ActiveState": "failed",
+                "SubState": "failed",
+                "Result": "signal",
+                "NRestarts": "6",
+                "ExecMainStatus": "11",
+                "ActiveEnterTimestamp": "Tue 2026-12-01 21:14:09 UTC",
+                "InactiveEnterTimestamp": "Wed 2026-12-02 09:41:52 UTC",
+                "UnitFileState": "enabled",
+            })),
+            Request::Logs { unit, .. } => {
+                let unit = unit.as_deref().unwrap_or("php-fpm");
+                let name = &host.name;
+                Response::data(json!({
+                    "lines": [
+                        format!("Dec 02 09:41:50 {name} {unit}[4102]: [pool www] child 4107 exited on signal 11 (SIGSEGV) after 3.2 seconds ×12"),
+                        format!("Dec 02 09:41:52 {name} systemd[1]: {unit}.service: Failed with result 'signal'."),
+                        format!("Dec 02 09:41:58 {name} systemd[1]: {unit}.service: Scheduled restart job, restart counter is at 6."),
+                    ],
+                    "truncated": false,
+                }))
+            }
+            other => Response::error(format!(
+                "demo mode has no canned answer for {}",
+                other.name()
+            )),
+        }
+    }
+}
+
+impl OutpostCaller for DemoCaller {
+    fn call<'a>(
+        &'a self,
+        host: &'a Host,
+        _cfg: &'a Config,
+        req: &'a Request,
+    ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+        Box::pin(async move { Ok(DemoCaller::answer(host, req)) })
+    }
+}
+
 /// The toolbox over walldeck's hub and the machines' outposts.
 pub struct HubToolbox {
     hub: Arc<Hub>,
@@ -278,8 +341,14 @@ impl Drop for ActionGuard {
 const ARGS_LOG_CHARS: usize = 300;
 
 impl HubToolbox {
-    pub fn new(hub: Arc<Hub>) -> HubToolbox {
-        HubToolbox::with_caller(hub, Arc::new(SshCaller))
+    /// The toolbox for this hub: real outposts over ssh, canned ones in demo mode.
+    pub fn for_hub(hub: Arc<Hub>) -> HubToolbox {
+        let caller: Arc<dyn OutpostCaller> = if hub.snapshot().demo {
+            Arc::new(DemoCaller)
+        } else {
+            Arc::new(SshCaller)
+        };
+        HubToolbox::with_caller(hub, caller)
     }
 
     pub fn with_caller(hub: Arc<Hub>, caller: Arc<dyn OutpostCaller>) -> HubToolbox {

@@ -291,7 +291,7 @@ function wf(name, state, title, minAgo) {
   return { name, state, title, run_number: 1, url: "u", updated_at: NOW - minAgo * 60 };
 }
 
-test("github rows: failing names the workflow and commit, passing stays quiet", () => {
+test("github rows: failing first, names the workflow and commit, passing stays quiet", () => {
   const s = ghState([
     { repo: "you/walldeck", branch: "main", state: "passing", workflows: [wf("CI", "passing", "x", 52)], error: null },
     { repo: "you/labdeck", branch: "main", state: "failing", workflows: [wf("CI", "failing", "Retry WoL", 14), wf("Release", "passing", "v0.3", 4000)], error: null },
@@ -300,8 +300,8 @@ test("github rows: failing names the workflow and commit, passing stays quiet", 
   ]);
   const m = WD.githubModel(s, NOW);
   assert.deepEqual(m.rows.map((r) => [r.repo, r.state, r.word, r.detail, r.when]), [
-    ["walldeck", "passing", "passing", "", "52 min ago"],
     ["labdeck", "failing", "CI failing", "Retry WoL", "14 min ago"],
+    ["walldeck", "passing", "passing", "", "52 min ago"],
     ["private", "error", "can't check", "not found (private? add GITHUB_TOKEN)", ""],
     ["new", "none", "no runs yet", "", ""],
   ]);

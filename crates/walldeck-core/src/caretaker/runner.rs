@@ -11,13 +11,13 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::caretaker::investigate::{Conclusion, TurnGate, investigate};
-use crate::caretaker::model::{LlamaModel, Model};
+use crate::caretaker::model::Model;
 use crate::caretaker::prompt::{incident_brief, incident_system};
 use crate::caretaker::queue::Queue;
 use crate::caretaker::records::{ActionMode, Outcome, recap_text};
+use crate::caretaker::scripted::{AnyModel, model_for};
 use crate::caretaker::toolbox::{HubToolbox, schemas};
 use crate::caretaker::triggers::Watch;
-use crate::config::Config;
 use crate::hub::{DAILY_KEY, Hub};
 use crate::state::{Status, now_unix};
 
@@ -71,8 +71,8 @@ async fn finished(job: &mut Option<Job>) -> (i64, Result<Conclusion, JoinError>)
     }
 }
 
-/// Makes the model for one investigation from the config it starts with.
-type ModelFor<M> = Box<dyn Fn(&Config) -> Arc<M> + Send + Sync>;
+/// Makes the model for one investigation.
+type ModelFor<M> = Box<dyn Fn(&Hub) -> Arc<M> + Send + Sync>;
 
 /// What the runner keeps while the caretaker is on.
 struct Active {
@@ -95,13 +95,13 @@ pub struct Runner<M> {
     health_every: Option<Duration>,
 }
 
-impl Runner<LlamaModel> {
-    pub fn new(hub: Arc<Hub>) -> Runner<LlamaModel> {
+impl Runner<AnyModel> {
+    pub fn new(hub: Arc<Hub>) -> Runner<AnyModel> {
         let h = hub.clone();
         Runner::build(
             hub,
-            Box::new(|cfg: &Config| Arc::new(LlamaModel::new(&cfg.caretaker.model_url))),
-            Box::new(move || HubToolbox::new(h.clone())),
+            Box::new(|hub: &Hub| Arc::new(model_for(hub))),
+            Box::new(move || HubToolbox::for_hub(h.clone())),
         )
         .health_every(Duration::from_secs(60))
     }
@@ -319,7 +319,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             let tool_schemas = schemas(&cfg);
             let tools = (self.tools)().logging(ActionMode::Auto, Some(id));
             let gate = HubGate(hub.clone());
-            let model = (self.model)(&cfg);
+            let model = (self.model)(hub);
             let (steps, minutes) = (cfg.caretaker.max_steps, cfg.caretaker.max_minutes);
             let handle = tokio::spawn(async move {
                 investigate(
@@ -380,6 +380,13 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
 
     /// Asks the model service if it is up; the wall changes only when the answer does.
     async fn check_health(&self, http: &reqwest::Client) {
+        if self.hub.snapshot().demo {
+            // the script is always there
+            if self.hub.snapshot().caretaker.model_ok != Some(true) {
+                self.hub.update(|s| s.caretaker.model_ok = Some(true));
+            }
+            return;
+        }
         let url = format!(
             "{}/health",
             self.hub.config().caretaker.model_url.trim_end_matches('/')

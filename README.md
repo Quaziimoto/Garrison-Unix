@@ -351,6 +351,51 @@ walldeck, then `sudo systemctl disable --now walldeck-model`. To remove it compl
 delete `/etc/systemd/system/walldeck-model.service`, `/usr/local/share/walldeck-model` and
 `/usr/local/bin/llama-server`.
 
+## Caretaker incidents
+
+With the caretaker on (`[caretaker] enabled = true`), walldeck opens an incident when
+something gets worse: a host goes `warn` or `down`, or a new error group at level error or
+critical appears. For the first two minutes after walldeck starts it only learns what is
+normal, so a problem that was already there does not open one.
+
+- Triggers for the same host within 60 seconds are one incident, and an open incident
+  absorbs later triggers for its host.
+- Incidents are looked into one at a time, in the order they opened. Each gets at most
+  `max_steps` tool calls and `max_minutes` of model time, then the model must conclude.
+  A chat question always gets the model before the next investigation step.
+- **Recommend-only in this version.** The model reads (walldeck's state, the outposts' read
+  tools) and ends with one of three outcomes: a suggestion for you, "nothing to do", or
+  "needs you". It never changes anything; fixes come in part 4.
+- A host that is down is closed at once as "needs you": there is nothing to look at.
+
+The wall's caretaker panel shows what waits on you: the diagnosis of each open suggestion
+or needs-you incident, the number of routine "nothing to do" incidents (counted, not
+listed), the daily summary line, and whether the model is up. When the panel is short of
+room, the rest becomes "+N more".
+
+On the command line (these talk to the running walldeck like `walldeck ask`; set
+`WALLDECK_TOKEN` as above):
+
+```sh
+walldeck incidents [--days N]      # the last 7 days by default
+walldeck recap                     # the last 5 closed incidents
+walldeck recap ID                  # one incident: what it found and every tool call it made
+walldeck recap --day               # the last 24 hours and what waits on you
+walldeck incident-done ID          # mark an incident dealt with; it leaves the panel
+```
+
+`daily_recap` (default `08:00`, in the Pi's local time) sets when the daily summary line
+is written; a value that is not `HH:MM` turns it off. Recaps are built from the recorded tool calls, not
+from what the model remembers; the model writes only the diagnosis and the suggestion
+(each at most 300 characters). Incident and tool-call records are kept 90 days.
+
+`walldeck serve --demo` shows all of this with no model and no machines: the caretaker is
+on, one demo host has an outpost with canned answers, and a scripted model plays the same
+turns each time. About two minutes after start a new error appears on the web host; a
+minute later its incident closes with a suggestion ("Demo: ..." and a note that nothing was
+checked on a real machine), and the panel shows it. Ask the caretaker in demo mode and the
+scripted model answers with a host count.
+
 ## What the installer sets up
 
 For reference, or to do it by hand:

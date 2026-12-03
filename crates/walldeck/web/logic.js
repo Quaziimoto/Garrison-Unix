@@ -487,6 +487,8 @@
         when: top ? fmtAgo(now - top.updated_at) : "",
       };
     });
+    // failing first: when the panel is short of room, the rows that don't fit are the calm ones
+    rows.sort((a, b) => (b.state === "failing") - (a.state === "failing"));
     // one line, counts first, so the repos above keep the room
     const parts = [];
     const rr = gh.review_requested;

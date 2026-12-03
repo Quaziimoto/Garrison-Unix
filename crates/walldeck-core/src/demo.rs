@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `--demo`: made-up hosts with moving numbers, so the TV page can be worked on with no servers.
+use crate::caretaker::runner::{SETTLE_SECS, follow_caretaker};
 use crate::checks::CheckResult;
+use crate::collect::Collectors;
 use crate::config::{Config, Host, MetricsVia};
 use crate::errors::{ErrorEvent, Level};
 use crate::hub::Hub;
@@ -408,7 +410,29 @@ fn demo_news(now: u64) -> crate::news::NewsView {
     }
 }
 
+/// The demo host whose outpost the scripted caretaker looks at, and where the incident is.
+fn web_host(sc: Scenario) -> &'static str {
+    match sc {
+        Scenario::Many => "server-05",
+        _ => "rhel-server",
+    }
+}
+
+/// When, in seconds since the demo started, something new goes wrong on the web host.
+/// The caretaker learns what is normal for [`SETTLE_SECS`], so it must come later.
+pub const NEW_TROUBLE_AT: f64 = SETTLE_SECS as f64 + 5.0;
+
 pub fn config(mut base: Config, sc: Scenario) -> Config {
+    base.caretaker.enabled = true;
+    if !base.display.panels.iter().any(|p| p == "caretaker") {
+        let at = base
+            .display
+            .panels
+            .iter()
+            .position(|p| p == "errors")
+            .map_or(base.display.panels.len(), |i| i + 1);
+        base.display.panels.insert(at, "caretaker".into());
+    }
     base.news.feeds = vec![crate::config::NewsFeed {
         name: "Demo".into(),
         url: "https://example.com/feed".into(),
@@ -438,6 +462,9 @@ pub fn config(mut base: Config, sc: Scenario) -> Config {
             outpost: false,
         })
         .collect();
+    if let Some(h) = base.hosts.iter_mut().find(|h| h.name == web_host(sc)) {
+        h.outpost = true;
+    }
     base
 }
 
@@ -551,6 +578,16 @@ pub fn tick(hub: &Hub, sc: Scenario, t: f64) {
             ));
         }
     }
+    if sc != Scenario::Calm && (NEW_TROUBLE_AT..NEW_TROUBLE_AT + 3.0).contains(&t) {
+        // a few ticks long, so none is missed; repeats fold into the same error group
+        hub.record_error(&err(
+            web_host(sc),
+            "nginx.service",
+            Level::Error,
+            "upstream timed out (110: Connection timed out) while reading response header from upstream",
+            now,
+        ));
+    }
     hub.update(|s| {
         for (i, h) in s.hosts.iter_mut().enumerate() {
             let r = role(sc, &h.name);
@@ -618,9 +655,16 @@ pub fn tick(hub: &Hub, sc: Scenario, t: f64) {
     });
 }
 
-/// Drive the demo forever, every 2 s.
+/// Run the demo forever: the caretaker (once, as in a real run) and the made-up data.
 pub async fn run(hub: Arc<Hub>, sc: Scenario) {
-    let start = std::time::Instant::now();
+    // kept for the demo's whole life; dropped (and stopped) if this future is
+    let _caretaker = Collectors(vec![tokio::spawn(follow_caretaker(hub.clone()))]);
+    drive(hub, sc).await
+}
+
+/// Drive the demo data forever, every 2 s.
+pub async fn drive(hub: Arc<Hub>, sc: Scenario) {
+    let start = tokio::time::Instant::now();
     let mut every = tokio::time::interval(Duration::from_secs(2));
     loop {
         every.tick().await;
@@ -693,6 +737,49 @@ mod tests {
     #[test]
     fn many_has_twelve() {
         assert_eq!(run_once(Scenario::Many).hosts.len(), 12);
+    }
+
+    /// The demo's scenario ticks and the caretaker runs, on paused time with a clock that
+    /// follows it: one incident closes with a suggestion for the wall.
+    #[tokio::test(start_paused = true)]
+    async fn demo_produces_an_incident() {
+        use crate::caretaker::queue::MERGE_SECS;
+        use crate::caretaker::runner::{Runner, SETTLE_SECS};
+        let sc = Scenario::Mixed;
+        let hub = Hub::new(config(Config::default(), sc), true);
+        let (unix0, t0) = (now_unix(), tokio::time::Instant::now());
+        let runner = Runner::new(hub.clone()).clock(move || unix0 + t0.elapsed().as_secs());
+        let a = tokio::spawn(runner.run());
+        let b = tokio::spawn(drive(hub.clone(), sc));
+        tokio::time::sleep(Duration::from_secs(SETTLE_SECS)).await;
+        assert!(hub.store().incidents(0, 10).unwrap().is_empty());
+        let limit = NEW_TROUBLE_AT as u64 + MERGE_SECS + 30;
+        for _ in 0..limit {
+            if !hub.snapshot().caretaker.waiting.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let s = hub.snapshot();
+        assert!(!s.caretaker.waiting.is_empty(), "no incident by {limit} s");
+        assert!(s.caretaker.waiting[0].line.starts_with("rhel-server: "));
+        let all = hub.store().incidents(0, 10).unwrap();
+        assert!(
+            all.iter()
+                .any(|i| i.state == crate::caretaker::records::IncidentState::Closed)
+        );
+        a.abort();
+        b.abort();
+    }
+
+    #[test]
+    fn demo_turns_the_caretaker_on_for_the_demo_only() {
+        let cfg = config(Config::default(), Scenario::Mixed);
+        assert!(cfg.caretaker.enabled);
+        assert!(!Config::default().caretaker.enabled);
+        assert!(cfg.display.panels.iter().any(|p| p == "caretaker"));
+        assert_eq!(cfg.hosts.iter().filter(|h| h.outpost).count(), 1);
+        assert!(cfg.problems().is_empty(), "{:?}", cfg.problems());
     }
 
     #[test]
