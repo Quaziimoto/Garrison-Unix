@@ -133,8 +133,9 @@ function serversPanel() {
 function errorsPanel() {
   // sharing a column with sports (two-column layout) leaves room for two compact rows
   const lay = WD.layout(WD.visiblePanels(state), state.display.servers_width);
-  const withSports = !lay.threeColumns && lay.shown.includes("sports") && (state.sports || []).length > 0;
-  const m = WD.errorsModel(state, now(), withSports ? 2 : WD.MAX_ERROR_ROWS);
+  const fit = WD.errorRowsFor(lay, state);
+  const withSports = fit.compact;
+  const m = WD.errorsModel(state, now(), fit.rows);
   const p = el("section", `panel errors-panel${m.stale ? " stale" : ""}`);
   p.style.gridArea = "errors";
   const head = el("div", "panel-head");
@@ -297,7 +298,9 @@ function newsPanel() {
 const MAX_CARETAKER_ROWS = 5;
 
 function caretakerPanel() {
-  const m = WD.caretakerModel(state, now());
+  const lay = WD.layout(WD.visiblePanels(state), state.display.servers_width);
+  const cap = lay.caretakerUnderErrors ? 2 : MAX_CARETAKER_ROWS;
+  const m = WD.caretakerModel(state, now(), cap);
   const p = el("section", "panel caretaker-panel");
   p.style.gridArea = "caretaker";
   const head = el("div", "panel-head");
@@ -313,7 +316,7 @@ function caretakerPanel() {
     calm.append(el("span", null, "Nothing needs you"));
     list.append(calm);
   }
-  for (const [r, waiting] of rows.slice(0, MAX_CARETAKER_ROWS)) {
+  for (const [r, waiting] of rows) {
     const row = el("div", `err-row care-row${waiting ? " waiting" : ""}`);
     const body = el("div", "err-body");
     const top = el("div", "err-top");
@@ -324,7 +327,7 @@ function caretakerPanel() {
     row.append(body);
     list.append(row);
   }
-  if (rows.length > MAX_CARETAKER_ROWS) list.append(el("div", "err-more", `+${rows.length - MAX_CARETAKER_ROWS} more`));
+  if (m.more) list.append(el("div", "err-more", `+${m.more} more`));
   p.append(list);
   for (const text of [m.quiet, m.daily]) if (text) p.append(el("div", "err-foot", text));
   return p;

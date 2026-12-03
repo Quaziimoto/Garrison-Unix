@@ -123,6 +123,8 @@
    */
   function layout(panels, serversWidth = 63) {
     const has = (p) => panels.includes(p);
+    // errors and the caretaker share a column whenever the servers sit beside them
+    const caretakerUnderErrors = has("servers") && has("errors") && has("caretaker");
     const right = ["errors", "caretaker", "sports"].filter(has);
     let bottom = ["github", "news"].filter(has);
 
@@ -143,11 +145,12 @@
         columns: `${serversShare}fr ${rest}fr ${rest}fr`,
         // the top row fits errors and sports (sports needs its whole card and team list),
         // up to 60%; GitHub and news share what's left
-        rows: stacked ? "fit-content(32%) fit-content(28%) 1fr" : "fit-content(60%) 1fr",
+        rows: stacked ? "fit-content(36%) fit-content(34%) 1fr" : "fit-content(60%) 1fr",
         shown: ["servers", ...new Set([mid, ...(stacked ? ["caretaker"] : []), far, "github", "news"])],
         serversShareRow: true,
         githubUnderServers: false,
         threeColumns: true,
+        caretakerUnderErrors,
       };
     }
 
@@ -174,7 +177,7 @@
       cols = Math.max(bottom.length, 1);
     }
     if (bottom.length) rows.push([bottom.length === cols ? bottom : Array(cols).fill(bottom[0]), rows.length ? "0.55fr" : "1fr"]);
-    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false, githubUnderServers: false, threeColumns: false };
+    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false, githubUnderServers: false, threeColumns: false, caretakerUnderErrors: false };
 
     return {
       areas: rows.map(([cells]) => `"${cells.join(" ")}"`).join(" "),
@@ -186,6 +189,7 @@
       // a panel sits under the servers, so their tiles need to be compact sooner
       githubUnderServers,
       threeColumns: false,
+      caretakerUnderErrors,
     };
   }
 
@@ -299,31 +303,49 @@
     return state.display.panels.filter((p) => IMPLEMENTED.includes(p) && (p !== "caretaker" || on));
   }
 
+  const OUTCOME_WORD = { needs_you: "needs you", recommend: "suggestion", no_action: "no action" };
   const OUTCOME_TAG = { needs_you: "needs you", recommend: "suggestion" };
 
+  /** A recap's first line is "{host}: {word} — {diagnosis}"; the row shows host and tag itself. */
+  function diagnosisOf(i) {
+    const prefix = `${i.host}: ${OUTCOME_WORD[i.outcome] || ""} — `;
+    return OUTCOME_WORD[i.outcome] && i.line.startsWith(prefix) ? i.line.slice(prefix.length) : i.line;
+  }
+
+  /** How many error rows fit: beside sports or over the caretaker there's room for two. */
+  function errorRowsFor(lay, state) {
+    const beside = (!lay.threeColumns && lay.shown.includes("sports") && (state.sports || []).length > 0) || lay.caretakerUnderErrors;
+    return { compact: beside, rows: beside ? 2 : MAX_ERROR_ROWS };
+  }
+
   /** The caretaker panel: what waits for a person, what was handled, and the quiet count. */
-  function caretakerModel(state, now) {
+  function caretakerModel(state, now, maxRows = Infinity) {
     const c = state.caretaker;
     if (!c || !c.enabled) {
-      return { show: false, offline: false, waiting: [], recent: [], quiet: "", daily: null, investigating: null };
+      return { show: false, offline: false, waiting: [], recent: [], more: 0, quiet: "", daily: null, investigating: null };
     }
     const row = (i) => ({
       id: i.id,
       host: i.host,
-      line: i.line,
+      line: diagnosisOf(i),
       when: fmtAgo(now - i.at),
       outcome: i.outcome,
       tag: OUTCOME_TAG[i.outcome] || "",
     });
-    const waiting = (c.waiting || []).map(row);
-    const seen = new Set(waiting.map((r) => r.id));
-    const recent = (c.recent || []).filter((i) => !seen.has(i.id)).map(row);
+    const allWaiting = (c.waiting || []).map(row);
+    const seen = new Set(allWaiting.map((r) => r.id));
+    const allRecent = (c.recent || []).filter((i) => !seen.has(i.id)).map(row);
+    // waiting rows come first; recent ones fill what's left
+    const waiting = allWaiting.slice(0, maxRows);
+    const recent = allRecent.slice(0, Math.max(0, maxRows - waiting.length));
+    const more = allWaiting.length + allRecent.length - waiting.length - recent.length;
     const n = c.quiet_24h || 0;
     return {
       show: true,
       offline: c.model_ok === false,
       waiting,
       recent,
+      more,
       quiet: n > 0 ? `${plural(n, "routine check")}, nothing to do` : "",
       daily: c.daily || null,
       investigating: c.investigating || null,
@@ -547,7 +569,7 @@
   const api = {
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
-    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, visiblePanels, caretakerModel, freshIds, MAX_ERROR_ROWS,
+    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, errorRowsFor, visiblePanels, caretakerModel, freshIds, MAX_ERROR_ROWS,
     fmtWhen, countdown, teamLine, featured, sportsModel, githubModel, newsModel,
     pixelShift, reloadDue, housekeeping,
   };

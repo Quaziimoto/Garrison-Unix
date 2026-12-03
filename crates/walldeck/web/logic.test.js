@@ -398,7 +398,7 @@ test("caretakerModel lists waiting first and counts quiet ones", () => {
   const n = { id: 2, host: "pi", outcome: "needs_you", at: 900, line: "pi: needs you — disk" };
   const m = WD.caretakerModel(careState({ ...careBase, waiting: [w], recent: [w, n], quiet_24h: 5, daily: "Yesterday: calm" }), 1000);
   assert.equal(m.show, true);
-  assert.deepEqual(m.waiting.map((r) => [r.id, r.tag, r.when, r.line]), [[1, "suggestion", WD.fmtAgo(60), w.line]]);
+  assert.deepEqual(m.waiting.map((r) => [r.id, r.tag, r.when, r.line]), [[1, "suggestion", WD.fmtAgo(60), "nginx keeps failing"]]);
   assert.deepEqual(m.recent.map((r) => [r.id, r.tag, r.when]), [[2, "needs you", WD.fmtAgo(100)]]);
   assert.equal(m.quiet, "5 routine checks, nothing to do");
   assert.equal(m.daily, "Yesterday: calm");
@@ -421,4 +421,40 @@ test("layout with caretaker", () => {
   const l = WD.layout(["servers", "errors", "caretaker", "sports", "github", "news"]);
   assert.equal(l.rows.split(" ").length >= 3, true);
   assert.deepEqual([...l.shown].sort(), ["caretaker", "errors", "github", "news", "servers", "sports"]);
+});
+
+test("layout flags the caretaker under errors only when they stack", () => {
+  assert.equal(WD.layout(["servers", "errors", "caretaker"]).caretakerUnderErrors, true);
+  assert.equal(WD.layout(["servers", "errors", "caretaker", "sports", "github", "news"]).caretakerUnderErrors, true);
+  assert.equal(WD.layout(["servers", "errors", "caretaker", "github"]).caretakerUnderErrors, true);
+  assert.equal(WD.layout(["servers", "caretaker"]).caretakerUnderErrors, false);
+  assert.equal(WD.layout(["servers", "errors"]).caretakerUnderErrors, false);
+  assert.equal(WD.layout(["errors", "caretaker"]).caretakerUnderErrors, false);
+  assert.equal(WD.layout([]).caretakerUnderErrors, false);
+});
+
+test("errorRowsFor uses the compact count beside sports or the caretaker", () => {
+  const st = { sports: [] };
+  assert.deepEqual(WD.errorRowsFor(WD.layout(["servers", "errors"]), st), { compact: false, rows: WD.MAX_ERROR_ROWS });
+  assert.deepEqual(WD.errorRowsFor(WD.layout(["servers", "errors", "caretaker"]), st), { compact: true, rows: 2 });
+  const big = WD.layout(["servers", "errors", "caretaker", "sports", "github", "news"]);
+  assert.deepEqual(WD.errorRowsFor(big, st), { compact: true, rows: 2 });
+  assert.deepEqual(WD.errorRowsFor(WD.layout(["servers", "errors", "sports"]), { sports: [{}] }), { compact: true, rows: 2 });
+});
+
+test("caretakerModel respects maxRows, waiting first", () => {
+  const mk = (id, outcome, at) => ({ id, host: "h", outcome, at, line: `h: x ${id}` });
+  const c = { ...careBase, waiting: [mk(1, "needs_you", 990), mk(2, "recommend", 980), mk(3, "recommend", 970)], recent: [mk(4, "recommend", 900), mk(5, "recommend", 800)] };
+  let m = WD.caretakerModel(careState(c), 1000, 2);
+  assert.deepEqual([m.waiting.map((r) => r.id), m.recent.map((r) => r.id), m.more], [[1, 2], [], 3]);
+  m = WD.caretakerModel(careState({ ...c, waiting: [c.waiting[0]] }), 1000, 2);
+  assert.deepEqual([m.waiting.map((r) => r.id), m.recent.map((r) => r.id), m.more], [[1], [4], 1]);
+  assert.equal(WD.caretakerModel(careState(c), 1000).more, 0);
+});
+
+test("caretakerModel shows only the diagnosis part of the recap line", () => {
+  const i = { id: 1, host: "nas", outcome: "recommend", at: 900, line: "nas: suggestion — nginx keeps failing on a bad config" };
+  assert.equal(WD.caretakerModel(careState({ ...careBase, waiting: [i] }), 1000).waiting[0].line, "nginx keeps failing on a bad config");
+  const odd = { ...i, line: "something else entirely" };
+  assert.equal(WD.caretakerModel(careState({ ...careBase, waiting: [odd] }), 1000).waiting[0].line, "something else entirely");
 });
