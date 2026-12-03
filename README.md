@@ -321,7 +321,7 @@ real Pi. Please run the first `walldeck ask` below and report what happens.
 
    ```sh
    curl -s http://127.0.0.1:8081/health
-   systemctl show walldeck-model -p MemoryMax    # MemoryMax=3221225472
+   systemctl show walldeck-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
    journalctl -u walldeck-model -n 30
    ```
 
