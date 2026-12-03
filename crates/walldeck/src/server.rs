@@ -24,7 +24,7 @@ use walldeck_core::caretaker::runner::daily_text;
 use walldeck_core::caretaker::toolbox::{HubToolbox, schemas};
 use walldeck_core::errors::store::GroupState;
 use walldeck_core::errors::{ErrorEvent, Level};
-use walldeck_core::hub::{CheckinError, Hub, incident_line};
+use walldeck_core::hub::{CARETAKER_DAYS, CheckinError, Hub, incident_line};
 use walldeck_core::state::now_unix;
 
 #[derive(Clone)]
@@ -357,7 +357,7 @@ async fn summary(State(app): State<App>) -> Response {
     let read = {
         let st = app.hub.store();
         st.outcome_counts(now.saturating_sub(86400)).and_then(|c| {
-            st.waiting_on_owner(now.saturating_sub(7 * 86400))
+            st.waiting_on_owner(now.saturating_sub(CARETAKER_DAYS * 86400))
                 .map(|w| (c, w))
         })
     };

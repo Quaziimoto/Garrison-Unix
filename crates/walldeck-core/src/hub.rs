@@ -49,7 +49,7 @@ pub const MODEL_WAIT: Duration = Duration::from_secs(60);
 /// The meta key of the last daily summary.
 pub const DAILY_KEY: &str = "caretaker_daily";
 /// The wall lists incidents from this many days.
-const CARETAKER_DAYS: u64 = 7;
+pub const CARETAKER_DAYS: u64 = 7;
 /// Most incidents in each of the wall's caretaker lists.
 const CARETAKER_LINES: usize = 5;
 /// Incidents looked through for `recent`.

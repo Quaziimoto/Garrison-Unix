@@ -437,15 +437,21 @@ async fn incident_done_needs_token() {
     let h = hub(false, "http://127.0.0.1:1");
     let id = seed(&h, "pi", 600, Outcome::Recommend, "pi: x");
     let open = h.store().open_incident("nas", "t", 1).unwrap();
-    let base = serve(h, Some("t")).await;
+    let base = serve(h.clone(), Some("t")).await;
     let c = reqwest::Client::new();
     let url = format!("{base}/api/caretaker/incidents/{id}/done");
+    h.refresh_caretaker();
+    assert!(h.snapshot().caretaker.waiting.iter().any(|w| w.id == id));
     assert_eq!(c.post(&url).send().await.unwrap().status(), 401);
     let (_, v) = get_json(format!("{base}/api/caretaker/summary")).await;
     assert_eq!(v["waiting"][0]["id"], id);
     assert_eq!(
         c.post(&url).bearer_auth("t").send().await.unwrap().status(),
         204
+    );
+    assert!(
+        !h.snapshot().caretaker.waiting.iter().any(|w| w.id == id),
+        "the view was refreshed"
     );
     let (_, v) = get_json(format!("{base}/api/caretaker/summary")).await;
     assert!(v["waiting"].as_array().unwrap().is_empty());
@@ -473,12 +479,10 @@ async fn summary_counts_last_day() {
     let base = serve(h, None).await;
     let (st, v) = get_json(format!("{base}/api/caretaker/summary")).await;
     assert_eq!(st, 200);
-    let text = v["text"].as_str().unwrap();
-    assert!(
-        text.contains("1 suggestion") || text.contains("suggestion"),
-        "{text}"
+    assert_eq!(
+        v["text"],
+        "Last 24 h: 2 looked at: 1 suggestion, 1 nothing to do. 1 still waiting on you."
     );
-    assert!(!text.contains("nothing came up"), "{text}");
     assert_eq!(v["waiting"].as_array().unwrap().len(), 1);
     assert_eq!(v["waiting"][0]["line"], "pi: look");
 }
