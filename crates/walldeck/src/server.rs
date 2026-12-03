@@ -20,10 +20,11 @@ use walldeck_core::caretaker::agent::{ChatEvent, Limits, run_chat};
 use walldeck_core::caretaker::model::{LlamaModel, Message};
 use walldeck_core::caretaker::prompt::system_message;
 use walldeck_core::caretaker::records::ActionMode;
+use walldeck_core::caretaker::runner::daily_text;
 use walldeck_core::caretaker::toolbox::{HubToolbox, schemas};
 use walldeck_core::errors::store::GroupState;
 use walldeck_core::errors::{ErrorEvent, Level};
-use walldeck_core::hub::{CheckinError, Hub};
+use walldeck_core::hub::{CheckinError, Hub, incident_line};
 use walldeck_core::state::now_unix;
 
 #[derive(Clone)]
@@ -117,6 +118,10 @@ pub fn router(app: App) -> Router {
             "/api/caretaker/ask",
             post(ask).layer(DefaultBodyLimit::max(ASK_BODY_LIMIT)),
         )
+        .route("/api/caretaker/incidents", get(incidents))
+        .route("/api/caretaker/incidents/{id}", get(incident_detail))
+        .route("/api/caretaker/incidents/{id}/done", post(incident_done))
+        .route("/api/caretaker/summary", get(summary))
         .with_state(app)
 }
 
@@ -265,6 +270,107 @@ async fn error_action(
         (StatusCode::OK, "ok\n").into_response()
     } else {
         (StatusCode::NOT_FOUND, "no such error group\n").into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct IncidentsQuery {
+    days: Option<u64>,
+    limit: Option<usize>,
+}
+
+fn store_failed(e: impl std::fmt::Display) -> Response {
+    tracing::error!("caretaker records: {e}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "could not read the caretaker's records\n",
+    )
+        .into_response()
+}
+
+async fn incidents(State(app): State<App>, Query(q): Query<IncidentsQuery>) -> Response {
+    let days = q.days.unwrap_or(7);
+    if !(1..=90).contains(&days) {
+        return bad("days must be between 1 and 90");
+    }
+    let limit = q.limit.unwrap_or(50);
+    if limit > 500 {
+        return bad("limit must be at most 500");
+    }
+    let since = now_unix().saturating_sub(days * 86400);
+    let found = app.hub.store().incidents(since, limit);
+    match found {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => store_failed(e),
+    }
+}
+
+async fn incident_detail(State(app): State<App>, Path(id): Path<i64>) -> Response {
+    let found = {
+        let st = app.hub.store();
+        st.incident(id)
+            .and_then(|i| st.actions_for(id).map(|a| (i, a)))
+    };
+    match found {
+        Ok((Some(incident), actions)) => {
+            Json(serde_json::json!({ "incident": incident, "actions": actions })).into_response()
+        }
+        Ok((None, _)) => (StatusCode::NOT_FOUND, "no such incident\n").into_response(),
+        Err(e) => store_failed(e),
+    }
+}
+
+async fn incident_done(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let result = {
+        let mut st = app.hub.store();
+        match st.incident(id) {
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => st.mark_done(id, now_unix()).map(Some),
+            Err(e) => Err(e),
+        }
+    };
+    match result {
+        Ok(None) => (StatusCode::NOT_FOUND, "no such incident\n").into_response(),
+        Ok(Some(false)) => (
+            StatusCode::CONFLICT,
+            "that incident is still open or already done\n",
+        )
+            .into_response(),
+        Ok(Some(true)) => {
+            app.hub.refresh_caretaker();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => store_failed(e),
+    }
+}
+
+async fn summary(State(app): State<App>) -> Response {
+    let now = now_unix();
+    let read = {
+        let st = app.hub.store();
+        st.outcome_counts(now.saturating_sub(86400)).and_then(|c| {
+            st.waiting_on_owner(now.saturating_sub(7 * 86400))
+                .map(|w| (c, w))
+        })
+    };
+    match read {
+        Ok((counts, waiting)) => {
+            let lines: Vec<_> = waiting.iter().map(incident_line).collect();
+            Json(serde_json::json!({
+                "text": daily_text(&counts, lines.len()),
+                "waiting": lines,
+            }))
+            .into_response()
+        }
+        Err(e) => store_failed(e),
     }
 }
 

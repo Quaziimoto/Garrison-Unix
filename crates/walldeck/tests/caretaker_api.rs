@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use walldeck::client::parse_sse;
 use walldeck::server::{App, router};
+use walldeck_core::caretaker::records::{ActionMode, NewAction, Outcome};
 use walldeck_core::config::Config;
 use walldeck_core::hub::Hub;
 
@@ -355,4 +356,129 @@ async fn ask_logs_tool_calls_as_chat() {
     );
     assert_eq!(acts[0].incident, None);
     assert!(acts[0].ok);
+}
+
+/// Opens and closes an incident `ago` seconds back; returns its id.
+fn seed(hub: &Hub, host: &str, ago: u64, outcome: Outcome, recap: &str) -> i64 {
+    let now = walldeck_core::state::now_unix();
+    let mut st = hub.store();
+    let id = st.open_incident(host, "t", now - ago).unwrap();
+    st.close_incident(id, now - ago + 1, outcome, "d", Some("s"), recap)
+        .unwrap();
+    id
+}
+
+async fn get_json(url: String) -> (u16, serde_json::Value) {
+    let r = reqwest::get(url).await.unwrap();
+    let status = r.status().as_u16();
+    (status, r.json().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn incidents_list_and_detail() {
+    let h = hub(false, "http://127.0.0.1:1");
+    let a = seed(&h, "pi", 3600, Outcome::Recommend, "pi: first");
+    let b = seed(&h, "nas", 60, Outcome::NeedsYou, "nas: second");
+    {
+        let mut st = h.store();
+        st.log_action(&NewAction {
+            incident: Some(a),
+            at: walldeck_core::state::now_unix() - 3500,
+            mode: ActionMode::Auto,
+            tool: "unit_status",
+            host: Some("pi"),
+            args: "{}",
+            ok: true,
+            result: "fine",
+        })
+        .unwrap();
+    }
+    let base = serve(h, None).await;
+    let (st, v) = get_json(format!("{base}/api/caretaker/incidents?days=7&limit=50")).await;
+    assert_eq!(st, 200);
+    let ids: Vec<i64> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [b, a], "newest first");
+    let (st, v) = get_json(format!("{base}/api/caretaker/incidents/{a}")).await;
+    assert_eq!(st, 200);
+    assert_eq!(v["incident"]["host"], "pi");
+    assert_eq!(v["actions"][0]["tool"], "unit_status");
+    for q in ["days=0", "days=91", "limit=501"] {
+        let r = reqwest::get(format!("{base}/api/caretaker/incidents?{q}"))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400, "{q}");
+        assert!(r.text().await.unwrap().contains("must be"), "{q}");
+    }
+}
+
+#[tokio::test]
+async fn incident_unknown_is_404() {
+    let base = serve(hub(false, "http://127.0.0.1:1"), None).await;
+    let r = reqwest::get(format!("{base}/api/caretaker/incidents/99"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert_eq!(r.text().await.unwrap().trim(), "no such incident");
+    let r = reqwest::Client::new()
+        .post(format!("{base}/api/caretaker/incidents/99/done"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+}
+
+#[tokio::test]
+async fn incident_done_needs_token() {
+    let h = hub(false, "http://127.0.0.1:1");
+    let id = seed(&h, "pi", 600, Outcome::Recommend, "pi: x");
+    let open = h.store().open_incident("nas", "t", 1).unwrap();
+    let base = serve(h, Some("t")).await;
+    let c = reqwest::Client::new();
+    let url = format!("{base}/api/caretaker/incidents/{id}/done");
+    assert_eq!(c.post(&url).send().await.unwrap().status(), 401);
+    let (_, v) = get_json(format!("{base}/api/caretaker/summary")).await;
+    assert_eq!(v["waiting"][0]["id"], id);
+    assert_eq!(
+        c.post(&url).bearer_auth("t").send().await.unwrap().status(),
+        204
+    );
+    let (_, v) = get_json(format!("{base}/api/caretaker/summary")).await;
+    assert!(v["waiting"].as_array().unwrap().is_empty());
+    let again = c.post(&url).bearer_auth("t").send().await.unwrap();
+    assert_eq!(again.status(), 409);
+    assert_eq!(
+        again.text().await.unwrap().trim(),
+        "that incident is still open or already done"
+    );
+    let r = c
+        .post(format!("{base}/api/caretaker/incidents/{open}/done"))
+        .bearer_auth("t")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+}
+
+#[tokio::test]
+async fn summary_counts_last_day() {
+    let h = hub(false, "http://127.0.0.1:1");
+    seed(&h, "pi", 600, Outcome::NoAction, "pi: quiet");
+    seed(&h, "pi", 900, Outcome::Recommend, "pi: look");
+    seed(&h, "pi", 3 * 86400, Outcome::NoAction, "pi: old");
+    let base = serve(h, None).await;
+    let (st, v) = get_json(format!("{base}/api/caretaker/summary")).await;
+    assert_eq!(st, 200);
+    let text = v["text"].as_str().unwrap();
+    assert!(
+        text.contains("1 suggestion") || text.contains("suggestion"),
+        "{text}"
+    );
+    assert!(!text.contains("nothing came up"), "{text}");
+    assert_eq!(v["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(v["waiting"][0]["line"], "pi: look");
 }

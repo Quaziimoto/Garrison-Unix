@@ -273,7 +273,7 @@ pub struct CaretakerView {
 }
 
 /// One incident on the wall.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct IncidentLine {
     pub id: i64,
     pub host: String,

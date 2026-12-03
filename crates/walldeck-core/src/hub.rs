@@ -57,7 +57,8 @@ const CARETAKER_SCAN: usize = 200;
 /// Most characters of an incident's line on the wall.
 const LINE_CHARS: usize = 160;
 
-fn incident_line(i: &Incident) -> IncidentLine {
+/// An incident as the wall's one-line entry (also used by the summary API).
+pub fn incident_line(i: &Incident) -> IncidentLine {
     let first = i
         .recap
         .as_deref()

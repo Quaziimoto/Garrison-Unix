@@ -78,6 +78,30 @@ enum Cmd {
         #[command(flatten)]
         remote: Remote,
     },
+    /// List the caretaker's incidents of the last few days.
+    Incidents {
+        /// How many days back (1 to 90).
+        #[arg(long, default_value_t = 7)]
+        days: u64,
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Show recaps: the last 5 closed incidents, one incident by ID, or with --day the daily summary.
+    Recap {
+        /// Show this incident's recap and every tool call it made.
+        id: Option<i64>,
+        /// Show the last 24 hours and what waits on you.
+        #[arg(long, conflicts_with = "id")]
+        day: bool,
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Mark a closed incident as dealt with: it leaves the wall.
+    IncidentDone {
+        id: i64,
+        #[command(flatten)]
+        remote: Remote,
+    },
     /// Ask the caretaker about the homelab (read-only).
     Ask {
         /// The question; the words are joined with spaces.
@@ -378,6 +402,30 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Ack { id, remote } => remote.client().action(id, "ack").await,
         Cmd::Mute { id, remote } => remote.client().action(id, "mute").await,
         Cmd::Unmute { id, remote } => remote.client().action(id, "unmute").await,
+        Cmd::Incidents { days, remote } => {
+            let list = remote.client().incidents(days, 50).await?;
+            print!("{}", walldeck::client::incidents_table(&list, days));
+            Ok(())
+        }
+        Cmd::Recap { id, day, remote } => {
+            let c = remote.client();
+            if day {
+                let (text, waiting) = c.summary().await?;
+                print!("{}", walldeck::client::day_summary(&text, &waiting));
+            } else if let Some(id) = id {
+                let (inc, actions) = c.incident(id).await?;
+                print!("{}", walldeck::client::recap_detail(&inc, &actions));
+            } else {
+                let list = c.incidents(90, 50).await?;
+                print!("{}", walldeck::client::recaps(&list, 5));
+            }
+            Ok(())
+        }
+        Cmd::IncidentDone { id, remote } => {
+            remote.client().incident_done(id).await?;
+            println!("Incident {id} marked done.");
+            Ok(())
+        }
         Cmd::Ask { question, remote } => remote.client().ask(&question.join(" ")).await,
         Cmd::Outpost => unreachable!("answered before logging starts"),
         Cmd::OutpostCall { host, tool, args } => outpost_call(&path, &host, tool, args).await,
