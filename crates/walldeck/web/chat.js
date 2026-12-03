@@ -17,7 +17,7 @@
   }
 
   function build() {
-    const history = [];
+    let history = [];
     const list = mk("div", "chat-log");
     list.setAttribute("aria-live", "polite");
     const input = mk("textarea");
@@ -29,11 +29,12 @@
     send.type = "button";
     const status = mk("span", "chat-status", "");
     status.setAttribute("role", "status");
+    const actions = mk("div", "chat-actions");
+    actions.append(send, status);
     card.replaceChildren(
       mk("h2", "", "Ask the caretaker"),
       mk("p", "lead", "A model on this Pi looks at your servers (read-only) and answers in plain words."),
-      list, input, mk("div", "chat-actions", ""), );
-    card.lastChild.append(send, status);
+      list, input, actions);
 
     const setStatus = (msg, err) => {
       status.textContent = msg || "";
@@ -44,25 +45,24 @@
     async function ask() {
       const q = input.value.trim();
       if (!q) return;
-      history.push({ role: "user", content: q });
       list.append(mk("div", "chat-msg user", q));
       input.value = "";
       send.disabled = true;
       setStatus("thinking…");
       const bubble = mk("div", "chat-msg assistant", "");
       let answer = "";
-      let failed = false;
+      let outcome = "ended"; // only a "done" event commits the exchange
       const headers = { "content-type": "application/json" };
       const token = (document.getElementById("token") || {}).value;
       if (token && token.trim()) headers.Authorization = `Bearer ${token.trim()}`;
       try {
         const r = await fetch("/api/caretaker/ask", {
-          method: "POST", headers, body: JSON.stringify({ messages: CM.trimHistory(history) }),
+          method: "POST", headers, body: JSON.stringify({ messages: CM.trimHistory([...history, { role: "user", content: q }]) }),
         });
         if (!r.ok) {
           const msg = (await r.text().catch(() => "")).trim();
           setStatus(msg || `The caretaker answered HTTP ${r.status}.`, true);
-          failed = true;
+          outcome = "error";
         } else {
           const reader = r.body.getReader();
           const dec = new TextDecoder();
@@ -83,22 +83,23 @@
                 bubble.textContent = answer;
               } else if (ev.event === "error") {
                 setStatus(d.message || "The caretaker hit an error.", true);
-                failed = true;
+                outcome = "error";
               } else if (ev.event === "done") {
+                if (outcome !== "error") outcome = "done";
                 done = true;
               }
               scroll();
             }
             if (end) break;
           }
-          if (!failed) setStatus("");
+          if (outcome === "done") setStatus("");
+          else if (outcome === "ended") setStatus("The caretaker stopped early.", true);
         }
       } catch (e) {
         setStatus("Can't reach walldeck.", true);
-        failed = true;
+        outcome = "error";
       }
-      if (answer) history.push({ role: "assistant", content: answer });
-      else if (failed) history.pop(); // keep user/assistant alternation for the next try
+      history = CM.settle(history, q, answer, outcome);
       send.disabled = false;
       scroll();
     }

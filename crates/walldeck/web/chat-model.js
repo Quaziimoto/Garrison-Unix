@@ -3,9 +3,11 @@
 (function (root) {
   /** Parse as many complete SSE events as `buffer` holds; `rest` is the unfinished tail. */
   function parseSse(buffer) {
-    const text = buffer.replace(/\r\n?/g, "\n");
+    // a trailing \r may be half of \r\n: hold it back until the next chunk
+    const held = buffer.endsWith("\r") ? "\r" : "";
+    const text = buffer.slice(0, buffer.length - held.length).replace(/\r\n?/g, "\n");
     const parts = text.split("\n\n");
-    const rest = parts.pop();
+    const rest = parts.pop() + held;
     const events = [];
     for (const block of parts) {
       let event = "message";
@@ -33,7 +35,15 @@
     return host ? `looking at ${tool} on ${host}…` : `looking at ${tool}…`;
   }
 
-  const api = { parseSse, trimHistory, toolLine };
+  /** History after a turn. Only "done" keeps the exchange; "error" and "ended" leave no trace. */
+  function settle(history, userText, answer, outcome) {
+    if (outcome !== "done") return history.slice();
+    const next = [...history, { role: "user", content: userText }];
+    if (answer) next.push({ role: "assistant", content: answer });
+    return next;
+  }
+
+  const api = { parseSse, trimHistory, toolLine, settle };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CM = api;
 })(typeof window !== "undefined" ? window : globalThis);
