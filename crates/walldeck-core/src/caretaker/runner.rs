@@ -17,6 +17,7 @@ use crate::caretaker::queue::Queue;
 use crate::caretaker::records::{ActionMode, Outcome, recap_text};
 use crate::caretaker::toolbox::{HubToolbox, schemas};
 use crate::caretaker::triggers::Watch;
+use crate::config::Config;
 use crate::hub::{DAILY_KEY, Hub};
 use crate::state::{Status, now_unix};
 
@@ -70,11 +71,23 @@ async fn finished(job: &mut Option<Job>) -> (i64, Result<Conclusion, JoinError>)
     }
 }
 
+/// Makes the model for one investigation from the config it starts with.
+type ModelFor<M> = Box<dyn Fn(&Config) -> Arc<M> + Send + Sync>;
+
+/// What the runner keeps while the caretaker is on.
+struct Active {
+    /// Until [`SETTLE_SECS`] after this, it only learns what is normal.
+    started: Instant,
+    watch: Watch,
+    queue: Queue,
+}
+
 /// The background caretaker. Production uses [`Runner::new`]; tests inject a model and
 /// a toolbox through [`Runner::with`].
 pub struct Runner<M> {
     hub: Arc<Hub>,
-    model: Arc<M>,
+    /// The model for one investigation, from the config it starts with.
+    model: ModelFor<M>,
     /// A plain toolbox; the runner makes it log each call under its incident.
     tools: Box<dyn Fn() -> HubToolbox + Send + Sync>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
@@ -84,10 +97,13 @@ pub struct Runner<M> {
 
 impl Runner<LlamaModel> {
     pub fn new(hub: Arc<Hub>) -> Runner<LlamaModel> {
-        let model = Arc::new(LlamaModel::new(&hub.config().caretaker.model_url));
         let h = hub.clone();
-        Runner::with(hub, model, move || HubToolbox::new(h.clone()))
-            .health_every(Duration::from_secs(60))
+        Runner::build(
+            hub,
+            Box::new(|cfg: &Config| Arc::new(LlamaModel::new(&cfg.caretaker.model_url))),
+            Box::new(move || HubToolbox::new(h.clone())),
+        )
+        .health_every(Duration::from_secs(60))
     }
 }
 
@@ -98,10 +114,18 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
         model: Arc<M>,
         tools: impl Fn() -> HubToolbox + Send + Sync + 'static,
     ) -> Runner<M> {
+        Runner::build(hub, Box::new(move |_| model.clone()), Box::new(tools))
+    }
+
+    fn build(
+        hub: Arc<Hub>,
+        model: ModelFor<M>,
+        tools: Box<dyn Fn() -> HubToolbox + Send + Sync>,
+    ) -> Runner<M> {
         Runner {
             hub,
             model,
-            tools: Box::new(tools),
+            tools,
             clock: Box::new(now_unix),
             local: Box::new(local_time),
             health_every: None,
@@ -128,24 +152,20 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
         self
     }
 
-    /// Runs until dropped.
+    /// Runs until dropped, across config reloads: it follows `[caretaker] enabled` itself,
+    /// so a settings save never interrupts an investigation.
     pub async fn run(self) {
         let hub = self.hub.clone();
-        match hub.store().interrupt_open((self.clock)()) {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("caretaker: closed {n} unfinished incidents"),
-            Err(e) => tracing::error!("caretaker: could not close unfinished incidents: {e}"),
-        }
-        hub.update(|s| s.caretaker.investigating = None);
-        hub.refresh_caretaker();
-
-        let started = Instant::now();
-        let mut watch = Watch::baseline(&hub.snapshot());
-        let mut queue = Queue::new();
+        // Some while enabled
+        let mut on: Option<Active> = None;
+        // whether the first look (startup's cleanup) has happened
+        let mut first = true;
         let mut job: Option<Job> = None;
         // the local date the daily summary is known written for, so the store is read
         // only until it is
         let mut daily_done: Option<String> = None;
+        // the state changed since the last look
+        let mut changed = true;
         let mut changes = hub.subscribe();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -166,6 +186,9 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                     if r.is_err() {
                         return;
                     }
+                    // looked at on the next tick, at most once per tick
+                    changed = true;
+                    continue;
                 }
                 (id, r) = finished(&mut job) => {
                     // dropping the job also clears `investigating`
@@ -179,40 +202,76 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                         }
                     });
                     self.close(id, &c);
-                    queue.finish(id);
+                    if let Some(a) = on.as_mut() {
+                        a.queue.finish(id);
+                    }
                     hub.refresh_caretaker();
+                    continue;
                 }
                 _ = next_tick(&mut health) => {
                     // the model is busy during an investigation: keep the last answer
-                    if job.is_none() {
+                    if on.is_some() && job.is_none() {
                         self.check_health(&http).await;
                     }
                     continue;
                 }
             }
+            let enabled = hub.config().caretaker.enabled;
+            if first || enabled != on.is_some() {
+                // startup, turned on or turned off: whatever was open will never finish
+                first = false;
+                job = None;
+                self.interrupt();
+                on = enabled.then(|| Active {
+                    started: Instant::now(),
+                    watch: Watch::baseline(&hub.snapshot()),
+                    queue: Queue::new(),
+                });
+                changed = false;
+            }
+            let Some(a) = on.as_mut() else {
+                continue;
+            };
             let now = (self.clock)();
             self.daily(now, &mut daily_done);
-            let snap = hub.snapshot();
-            if started.elapsed() < Duration::from_secs(SETTLE_SECS) {
-                watch = Watch::baseline(&snap);
-                continue;
-            }
-            let triggers = watch.diff(&snap);
-            if !triggers.is_empty() {
-                {
-                    let mut st = hub.store();
-                    for t in &triggers {
-                        if let Err(e) = queue.push(t, now, &mut st) {
-                            tracing::error!("caretaker: could not record incident: {e}");
+            let settling = a.started.elapsed() < Duration::from_secs(SETTLE_SECS);
+            let mut snap = None;
+            if std::mem::take(&mut changed) {
+                let s = hub.snapshot();
+                if settling {
+                    a.watch = Watch::baseline(&s);
+                } else {
+                    let triggers = a.watch.diff(&s);
+                    if !triggers.is_empty() {
+                        {
+                            let mut st = hub.store();
+                            for t in &triggers {
+                                if let Err(e) = a.queue.push(t, now, &mut st) {
+                                    tracing::error!("caretaker: could not record incident: {e}");
+                                }
+                            }
                         }
+                        hub.refresh_caretaker();
                     }
                 }
-                hub.refresh_caretaker();
+                snap = Some(s);
             }
-            if job.is_none() {
-                job = self.start_next(&mut queue, now, &snap);
+            if !settling && job.is_none() && a.queue.open_count() > 0 {
+                let snap = snap.unwrap_or_else(|| hub.snapshot());
+                job = self.start_next(&mut a.queue, now, &snap);
             }
         }
+    }
+
+    /// Closes every queued or running incident and shows the wall the result.
+    fn interrupt(&self) {
+        match self.hub.store().interrupt_open((self.clock)()) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("caretaker: closed {n} unfinished incidents"),
+            Err(e) => tracing::error!("caretaker: could not close unfinished incidents: {e}"),
+        }
+        self.hub.update(|s| s.caretaker.investigating = None);
+        self.hub.refresh_caretaker();
     }
 
     /// Starts the next ready incident, or closes it at once when its host is down.
@@ -260,7 +319,7 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             let tool_schemas = schemas(&cfg);
             let tools = (self.tools)().logging(ActionMode::Auto, Some(id));
             let gate = HubGate(hub.clone());
-            let model = self.model.clone();
+            let model = (self.model)(&cfg);
             let (steps, minutes) = (cfg.caretaker.max_steps, cfg.caretaker.max_minutes);
             let handle = tokio::spawn(async move {
                 investigate(
@@ -381,7 +440,7 @@ async fn next_tick(i: &mut Option<tokio::time::Interval>) {
     }
 }
 
-/// The caretaker's background task, started by `collect::start` when it is enabled.
+/// The caretaker's background task, started once by `collect::run`; it idles while off.
 pub async fn follow_caretaker(hub: Arc<Hub>) {
     Runner::new(hub).run().await
 }
@@ -486,13 +545,19 @@ mod tests {
     struct FakeModel {
         script: Mutex<VecDeque<Turn>>,
         calls: Mutex<usize>,
+        /// How long each turn takes.
+        delay: Duration,
     }
 
     impl FakeModel {
         fn scripted(turns: Vec<Turn>) -> Arc<FakeModel> {
+            FakeModel::slow(turns, Duration::ZERO)
+        }
+        fn slow(turns: Vec<Turn>, delay: Duration) -> Arc<FakeModel> {
             Arc::new(FakeModel {
                 script: Mutex::new(turns.into()),
                 calls: Mutex::new(0),
+                delay,
             })
         }
         fn calls(&self) -> usize {
@@ -509,6 +574,7 @@ mod tests {
             _on_text: &mut (dyn FnMut(&str) + Send),
         ) -> Result<Turn, ModelError> {
             *self.calls.lock().unwrap() += 1;
+            sleep(self.delay).await;
             self.script
                 .lock()
                 .unwrap()
@@ -625,6 +691,104 @@ mod tests {
         assert_eq!(acts[0].incident, Some(inc.id));
         assert_eq!(acts[0].tool, "logs");
         assert_eq!(model.calls(), 2);
+        task.abort();
+    }
+
+    fn conclude_recommend() -> Turn {
+        call(
+            "c9",
+            "conclude",
+            json!({"outcome": "recommend", "diagnosis": "the journal fills /var",
+                   "recommendation": "vacuum the journal"}),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settings_save_keeps_running_investigation() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::slow(vec![conclude_recommend()], Duration::from_secs(60));
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(63)).await;
+        wait_for(&hub, "the investigation", |s| {
+            s.caretaker.investigating.is_some()
+        })
+        .await;
+        // a settings save that has nothing to do with the caretaker
+        let mut cfg = (*hub.config()).clone();
+        cfg.display.title = "Somewhere else".into();
+        hub.set_config(cfg);
+        sleep(Duration::from_secs(90)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.outcome, Some(Outcome::Recommend), "{inc:?}");
+        assert_eq!(inc.diagnosis.as_deref(), Some("the journal fills /var"));
+        assert_eq!(model.calls(), 1);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turning_off_closes_open_incidents() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::slow(vec![conclude_recommend()], Duration::from_secs(60));
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(63)).await;
+        wait_for(&hub, "the investigation", |s| {
+            s.caretaker.investigating.is_some()
+        })
+        .await;
+        let mut off = (*hub.config()).clone();
+        off.caretaker.enabled = false;
+        hub.set_config(off.clone());
+        sleep(Duration::from_secs(5)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some("not finished: walldeck restarted or its config changed")
+        );
+        let s = hub.snapshot().caretaker;
+        assert_eq!(s.investigating, None);
+        assert!(!s.enabled);
+        // off: nothing new is looked into
+        down(&hub);
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(incidents(&hub).len(), 1);
+        // on again: a fresh settle and baseline, so the host that is already down is
+        // not an incident
+        off.caretaker.enabled = true;
+        hub.set_config(off);
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(incidents(&hub).len(), 1);
+        assert_eq!(model.calls(), 1);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn many_changes_in_one_tick_are_one_look() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::scripted(vec![conclude_recommend()]);
+        let task = tokio::spawn(runner(&hub, model).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        // ok -> warn 50 times; each look at a warn after an ok would be a trigger
+        for i in 0..100 {
+            if i % 2 == 0 {
+                warn(&hub);
+            } else {
+                hub.update(|s| {
+                    s.hosts[0].record_checks(vec![check("ping", true), check("tcp 22", true)], 1)
+                });
+            }
+            tokio::task::yield_now().await;
+        }
+        warn(&hub);
+        sleep(Duration::from_secs(90)).await;
+        let all = incidents(&hub);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].triggers.len(), 1, "{:?}", all[0].triggers);
         task.abort();
     }
 
