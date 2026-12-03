@@ -347,6 +347,16 @@ impl Store {
         st.query_map([incident], action_row)?.collect()
     }
 
+    /// Chat actions at or after `since`, newest first, at most `limit`.
+    pub fn chat_actions(&self, since: u64, limit: usize) -> rusqlite::Result<Vec<Action>> {
+        let mut st = self.db.prepare(
+            "SELECT id, incident, at, mode, tool, host, args, ok, result FROM actions
+             WHERE mode = 'chat' AND at >= ?1 ORDER BY at DESC, id DESC LIMIT ?2",
+        )?;
+        st.query_map(params![since as i64, limit as i64], action_row)?
+            .collect()
+    }
+
     /// Closed incidents since `since`, counted by outcome.
     pub fn outcome_counts(&self, since: u64) -> rusqlite::Result<BTreeMap<String, u64>> {
         let mut st = self.db.prepare(
@@ -635,6 +645,20 @@ mod tests {
             s.db.query_row("SELECT COUNT(*) FROM actions", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(left, 2);
+    }
+
+    #[test]
+    fn chat_actions_newest_first() {
+        let mut s = Store::in_memory();
+        s.log_action(&act(None, 10, "old", None, true)).unwrap();
+        s.log_action(&act(None, 20, "a", None, true)).unwrap();
+        s.log_action(&act(Some(1), 25, "auto", None, true)).unwrap();
+        s.log_action(&act(None, 30, "b", Some("pi"), false))
+            .unwrap();
+        let got = s.chat_actions(15, 10).unwrap();
+        let tools: Vec<&str> = got.iter().map(|a| a.tool.as_str()).collect();
+        assert_eq!(tools, ["b", "a"]);
+        assert_eq!(s.chat_actions(0, 1).unwrap().len(), 1);
     }
 
     #[test]

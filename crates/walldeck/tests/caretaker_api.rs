@@ -21,6 +21,8 @@ enum Mode {
     Hi,
     /// One chunk "H", then nothing, forever.
     Stall,
+    /// Calls `homelab_status` on the first request, then answers "Hi".
+    Tool,
 }
 
 #[derive(Clone)]
@@ -48,7 +50,7 @@ fn chunk(text: &str) -> String {
 }
 
 async fn completions(State(f): State<Fake>) -> Response {
-    f.hits.fetch_add(1, Ordering::SeqCst);
+    let n = f.hits.fetch_add(1, Ordering::SeqCst);
     tokio::time::sleep(f.delay).await;
     let guard = Guard(f.closed.clone());
     let parts: Vec<String> = match f.mode {
@@ -59,6 +61,22 @@ async fn completions(State(f): State<Fake>) -> Response {
             "data: [DONE]\n\n".into(),
         ],
         Mode::Stall => vec![chunk("H")],
+        Mode::Tool if n == 0 => vec![
+            format!(
+                "data: {}\n\n",
+                serde_json::json!({ "choices": [{ "delta": { "tool_calls": [{
+                    "index": 0, "id": "c1",
+                    "function": { "name": "homelab_status", "arguments": "{}" }
+                }] } }] })
+            ),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".into(),
+            "data: [DONE]\n\n".into(),
+        ],
+        Mode::Tool => vec![
+            chunk("Hi"),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".into(),
+            "data: [DONE]\n\n".into(),
+        ],
     };
     let stall = matches!(f.mode, Mode::Stall);
     let body = futures_util::stream::iter(parts)
@@ -298,4 +316,43 @@ async fn client_disconnect_releases_gate() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn ask_body_over_256k_is_413() {
+    let (url, f) = fake(Mode::Hi, Duration::ZERO).await;
+    let base = serve(hub(true, &url), Some("t")).await;
+    let r = reqwest::Client::new()
+        .post(format!("{base}/api/caretaker/ask"))
+        .bearer_auth("t")
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"messages":[{{"role":"user","content":"{}"}}]}}"#,
+            "x".repeat(300 * 1024)
+        ))
+        .send()
+        .await
+        .unwrap();
+    let st = r.status();
+    assert_eq!(st, 413, "{}", r.text().await.unwrap());
+    assert_eq!(f.hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ask_logs_tool_calls_as_chat() {
+    let (url, _f) = fake(Mode::Tool, Duration::ZERO).await;
+    let h = hub(true, &url);
+    let base = serve(h.clone(), None).await;
+    let evs = events(post_ask(&base, &ask_body("how are things?")).await).await;
+    let names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["tool", "text", "done"], "{evs:?}");
+    let acts = h.store().chat_actions(0, 10).unwrap();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!(acts[0].tool, "homelab_status");
+    assert_eq!(
+        acts[0].mode,
+        walldeck_core::caretaker::records::ActionMode::Chat
+    );
+    assert_eq!(acts[0].incident, None);
+    assert!(acts[0].ok);
 }

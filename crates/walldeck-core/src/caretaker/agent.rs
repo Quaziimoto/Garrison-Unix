@@ -326,6 +326,7 @@ mod tests {
         async fn call(&self, name: &str, _arguments: &str) -> ToolOutcome {
             ToolOutcome {
                 host: Some("rhel".into()),
+                ok: true,
                 text: format!("{name} ok"),
             }
         }
@@ -557,6 +558,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(30)).await;
             ToolOutcome {
                 host: None,
+                ok: false,
                 text: "too late".into(),
             }
         }
@@ -635,6 +637,7 @@ mod tests {
         async fn call(&self, _name: &str, _arguments: &str) -> ToolOutcome {
             ToolOutcome {
                 host: Some("rhel".into()),
+                ok: true,
                 text: "y".repeat(TOOL_RESULT_CHARS),
             }
         }

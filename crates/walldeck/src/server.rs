@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! HTTP: the JSON API, live updates over Server-Sent Events, and the TV page.
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::rejection::{BytesRejection, FailedToBufferBody, JsonRejection};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -18,6 +19,7 @@ use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use walldeck_core::caretaker::agent::{ChatEvent, Limits, run_chat};
 use walldeck_core::caretaker::model::{LlamaModel, Message};
 use walldeck_core::caretaker::prompt::system_message;
+use walldeck_core::caretaker::records::ActionMode;
 use walldeck_core::caretaker::toolbox::{HubToolbox, schemas};
 use walldeck_core::errors::store::GroupState;
 use walldeck_core::errors::{ErrorEvent, Level};
@@ -111,7 +113,10 @@ pub fn router(app: App) -> Router {
         .route("/api/errors/{id}/{action}", post(error_action))
         .route("/api/ingest", post(ingest))
         .route("/api/checkin/{name}", post(checkin))
-        .route("/api/caretaker/ask", post(ask))
+        .route(
+            "/api/caretaker/ask",
+            post(ask).layer(DefaultBodyLimit::max(ASK_BODY_LIMIT)),
+        )
         .with_state(app)
 }
 
@@ -359,6 +364,8 @@ async fn checkin(
 pub const ASK_MAX_MESSAGES: usize = 12;
 /// The longest one message may be, in characters.
 pub const ASK_MAX_CHARS: usize = 4000;
+/// Most bytes of an ask request body.
+const ASK_BODY_LIMIT: usize = 256 * 1024;
 const CARETAKER_OFF: &str = "the caretaker is off ([caretaker] enabled = false)";
 const CARETAKER_BUSY: &str = "the caretaker is busy, try again in a minute";
 
@@ -416,7 +423,7 @@ async fn ask(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Json<AskBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<AskBody>, JsonRejection>,
 ) -> Response {
     if let Err(r) = authorize(&app, peer, &headers) {
         return r;
@@ -430,6 +437,11 @@ async fn ask(
             Ok(h) => h,
             Err(rule) => return bad(rule),
         },
+        Err(JsonRejection::BytesRejection(BytesRejection::FailedToBufferBody(
+            FailedToBufferBody::LengthLimitError(_),
+        ))) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "the request is too large\n").into_response();
+        }
         Err(e) => {
             return bad(format!(
                 "expected JSON {{messages: [{{role, content}}]}}: {e}"
@@ -451,7 +463,7 @@ async fn ask(
         // held until the chat ends, including when the client leaves
         let _permit = permit;
         let model = LlamaModel::new(&cfg.caretaker.model_url);
-        let tools = HubToolbox::new(hub);
+        let tools = HubToolbox::new(hub).logging(ActionMode::Chat, None);
         run_chat(
             &model,
             &tools,
