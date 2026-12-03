@@ -1,4 +1,4 @@
-// walldeck TV page: draws whatever /api/events says. Decisions live in logic.js.
+// Garrix TV page: draws whatever /api/events says. Decisions live in logic.js.
 "use strict";
 
 const ICONS = {
@@ -44,9 +44,9 @@ function renderBar() {
 
   const off = !!state && !connected();
   $("offline").hidden = !off;
-  if (off) $("offline-head").textContent = `No data from walldeck since ${WD.fmtClock(lastEventMs / 1000 + skew)}`;
+  if (off) $("offline-head").textContent = `No data from Garrix since ${WD.fmtClock(lastEventMs / 1000 + skew)}`;
 
-  $("title").textContent = state ? `${state.display.title} · walldeck ${state.version}` : "walldeck";
+  $("title").textContent = state ? `${state.display.title} · Garrix ${state.version}` : "Garrix";
   const chores = state ? WD.housekeeping(state) : null;
   $("chores").hidden = !chores;
   $("chores").textContent = chores || "";
@@ -54,7 +54,7 @@ function renderBar() {
 
   const ce = $("config-error");
   ce.hidden = !(state && state.config_error);
-  ce.textContent = state && state.config_error ? `walldeck.toml not reloaded, still using the last good one:\n${state.config_error}` : "";
+  ce.textContent = state && state.config_error ? `garrix.toml not reloaded, still using the last good one:\n${state.config_error}` : "";
 }
 
 function renderBanner() {
@@ -169,7 +169,7 @@ function errorsPanel() {
     row.append(ic, body);
     list.append(row);
   }
-  if (m.more && !withSports) list.append(el("div", "err-more", `+${m.more} more · walldeck errors or /admin`));
+  if (m.more && !withSports) list.append(el("div", "err-more", `+${m.more} more · garrix errors or /admin`));
   p.append(list);
   // beside sports there's only room for the footer when it has something to warn about
   if (!withSports || m.footer.warn) p.append(el("div", `err-foot${m.footer.warn ? " warn" : ""}`, m.footer.text));
@@ -327,7 +327,7 @@ function caretakerPanel() {
     row.append(body);
     list.append(row);
   }
-  if (m.more && !view.compact) list.append(el("div", "err-more", `+${m.more} more waiting · walldeck incidents`));
+  if (m.more && !view.compact) list.append(el("div", "err-more", `+${m.more} more waiting · garrix incidents`));
   p.append(list);
   for (const text of view.footers) p.append(el("div", "err-foot", text));
   return p;
@@ -371,7 +371,7 @@ function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("state", (e) => {
     const next = JSON.parse(e.data);
-    // walldeck restarted (maybe upgraded): load the new page code
+    // Garrix restarted (maybe upgraded): load the new page code
     if (startedAt !== null && next.started_at !== startedAt) return location.reload();
     startedAt = next.started_at;
     state = next;

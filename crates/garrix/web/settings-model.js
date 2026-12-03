@@ -1,4 +1,4 @@
-// walldeck settings page: pure helpers (no DOM), shared by settings.js and the Node tests.
+// Garrix settings page: pure helpers (no DOM), shared by settings.js and the Node tests.
 "use strict";
 
 (function (root) {

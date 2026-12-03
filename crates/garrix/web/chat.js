@@ -96,7 +96,7 @@
           else if (outcome === "ended") setStatus("The caretaker stopped early.", true);
         }
       } catch (e) {
-        setStatus("Can't reach walldeck.", true);
+        setStatus("Can't reach Garrix.", true);
         outcome = "error";
       }
       history = CM.settle(history, q, answer, outcome);
@@ -118,7 +118,7 @@
       card.hidden = false;
       if (on) build(); else showOff();
     } catch {
-      /* settings.js already reports that walldeck is unreachable */
+      /* settings.js already reports that Garrix is unreachable */
     }
   })();
 })();

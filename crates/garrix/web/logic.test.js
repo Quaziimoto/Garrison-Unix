@@ -1,4 +1,4 @@
-// Run: node --test crates/walldeck/web/
+// Run: node --test crates/garrix/web/
 "use strict";
 process.env.TZ = "America/New_York"; // the wall's timezone; makes day names stable
 const test = require("node:test");
@@ -59,7 +59,7 @@ test("staleness is past twice the interval", () => {
 });
 
 test("summary: calm, warn, down, stale, offline", () => {
-  assert.deepEqual(WD.summary(null, NOW, false), { level: "unknown", text: "Connecting to walldeck…" });
+  assert.deepEqual(WD.summary(null, NOW, false), { level: "unknown", text: "Connecting to Garrix…" });
   assert.equal(WD.summary(state([host("a", "ok")]), NOW, true).text, "All systems normal");
   assert.equal(WD.summary(state([host("a", "ok"), host("b", "warn")]), NOW, true).text, "1 warning");
   const mixed = state([host("a", "down"), host("b", "warn"), host("c", "warn"), host("d", "ok")],
@@ -293,7 +293,7 @@ function wf(name, state, title, minAgo) {
 
 test("github rows: failing first, names the workflow and commit, passing stays quiet", () => {
   const s = ghState([
-    { repo: "you/walldeck", branch: "main", state: "passing", workflows: [wf("CI", "passing", "x", 52)], error: null },
+    { repo: "you/garrix", branch: "main", state: "passing", workflows: [wf("CI", "passing", "x", 52)], error: null },
     { repo: "you/labdeck", branch: "main", state: "failing", workflows: [wf("CI", "failing", "Retry WoL", 14), wf("Release", "passing", "v0.3", 4000)], error: null },
     { repo: "you/private", branch: "", state: null, workflows: [], error: "not found (private? add GITHUB_TOKEN)" },
     { repo: "you/new", branch: "main", state: "none", workflows: [], error: null },
@@ -301,7 +301,7 @@ test("github rows: failing first, names the workflow and commit, passing stays q
   const m = WD.githubModel(s, NOW);
   assert.deepEqual(m.rows.map((r) => [r.repo, r.state, r.word, r.detail, r.when]), [
     ["labdeck", "failing", "CI failing", "Retry WoL", "14 min ago"],
-    ["walldeck", "passing", "passing", "", "52 min ago"],
+    ["garrix", "passing", "passing", "", "52 min ago"],
     ["private", "error", "can't check", "not found (private? add GITHUB_TOKEN)", ""],
     ["new", "none", "no runs yet", "", ""],
   ]);
@@ -310,11 +310,11 @@ test("github rows: failing first, names the workflow and commit, passing stays q
 
 test("github PR lines", () => {
   const s = ghState([], {
-    review_requested: { count: 2, oldest: { title: "Resume cursor", repo: "you/walldeck", number: 12, url: "u", created_at: NOW - 3 * 86400 } },
+    review_requested: { count: 2, oldest: { title: "Resume cursor", repo: "you/garrix", number: 12, url: "u", created_at: NOW - 3 * 86400 } },
     mine: { count: 1, oldest: null },
   });
   assert.deepEqual(WD.githubModel(s, NOW).prs, [
-    { kind: "review", text: "2 reviews waiting on you · 1 of yours open · oldest waiting 3 days: Resume cursor (walldeck #12)" },
+    { kind: "review", text: "2 reviews waiting on you · 1 of yours open · oldest waiting 3 days: Resume cursor (garrix #12)" },
   ]);
   const none = ghState([], { review_requested: { count: 0, oldest: null }, mine: { count: 0, oldest: null } });
   assert.deepEqual(WD.githubModel(none, NOW).prs, [{ kind: "calm", text: "No reviews waiting on you" }]);

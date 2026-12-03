@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>walldeck errors</title>
+<title>Garrix errors</title>
 <style>
 :root {
   --bg: #1b1a18; --panel: #23221f; --line: #3a3834; --text: #ebe6dd; --muted: #a8a296;
@@ -42,9 +42,9 @@ button:hover { border-color: var(--accent); }
 </head>
 <body>
 <header>
-  <h1>walldeck errors</h1>
+  <h1>Garrix errors</h1>
   <label><input type="checkbox" id="all"> include acknowledged and muted</label>
-  <label>token <input type="password" id="token" placeholder="only if WALLDECK_TOKEN is set" autocomplete="off"></label>
+  <label>token <input type="password" id="token" placeholder="only if GARRIX_TOKEN is set" autocomplete="off"></label>
 </header>
 <main>
   <p class="msg" id="msg"></p>
@@ -57,8 +57,8 @@ const store = {
   get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
-$("token").value = store.get("walldeck-token");
-$("token").addEventListener("change", (e) => store.set("walldeck-token", e.target.value));
+$("token").value = store.get("garrix-token");
+$("token").addEventListener("change", (e) => store.set("garrix-token", e.target.value));
 $("all").addEventListener("change", load);
 
 function ago(t) {
@@ -91,7 +91,7 @@ async function act(id, action) {
     say(`${action === "ack" ? "Acknowledged" : action === "mute" ? "Muted" : "Unmuted"} #${id}.`);
     load();
   } catch (e) {
-    say(`Can't reach walldeck: ${e}`, true);
+    say(`Can't reach Garrix: ${e}`, true);
   }
 }
 
@@ -101,7 +101,7 @@ async function load() {
     const r = await fetch(`/api/errors?all=${$("all").checked}`);
     groups = await r.json();
   } catch (e) {
-    return say(`Can't reach walldeck: ${e}`, true);
+    return say(`Can't reach Garrix: ${e}`, true);
   }
   const list = $("list");
   list.replaceChildren();

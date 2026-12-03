@@ -1,4 +1,4 @@
-// walldeck TV page: pure functions (no DOM), shared by app.js and the Node tests.
+// Garrix TV page: pure functions (no DOM), shared by app.js and the Node tests.
 "use strict";
 
 (function (root) {
@@ -10,7 +10,7 @@
   /** Error rows that fit the panel; the rest are counted as "+N more". */
   const MAX_ERROR_ROWS = 6;
 
-  /** The page treats walldeck as gone after this long without any event (pings come every 10 s). */
+  /** The page treats Garrix as gone after this long without any event (pings come every 10 s). */
   const OFFLINE_AFTER_MS = 25000;
 
   function plural(n, word) {
@@ -72,8 +72,8 @@
 
   /** Top bar: one level and one line of text. */
   function summary(state, now, connected) {
-    if (!state) return { level: "unknown", text: "Connecting to walldeck…" };
-    if (!connected) return { level: "stale", text: "No data from walldeck" };
+    if (!state) return { level: "unknown", text: "Connecting to Garrix…" };
+    if (!connected) return { level: "stale", text: "No data from Garrix" };
     const hosts = state.hosts;
     if (!hosts.length) return { level: "unknown", text: "No hosts configured" };
     const down = hosts.filter((h) => h.status === "down").length;

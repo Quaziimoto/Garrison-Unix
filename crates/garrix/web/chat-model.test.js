@@ -1,4 +1,4 @@
-// Run: node --test crates/walldeck/web/*.test.js
+// Run: node --test crates/garrix/web/*.test.js
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");

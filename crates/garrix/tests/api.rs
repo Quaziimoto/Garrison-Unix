@@ -85,7 +85,7 @@ async fn page_built_in_and_from_disk() {
     let base = start(None).await;
     let r = reqwest::get(format!("{base}/tv/")).await.unwrap();
     assert_eq!(r.status(), 200);
-    assert!(r.text().await.unwrap().contains("<title>walldeck</title>"));
+    assert!(r.text().await.unwrap().contains("<title>Garrix</title>"));
     let r = reqwest::get(format!("{base}/tv/app.js")).await.unwrap();
     assert!(
         r.headers()["content-type"]
@@ -302,7 +302,7 @@ async fn admin_page_is_served() {
         .text()
         .await
         .unwrap();
-    assert!(body.contains("<title>walldeck errors</title>"));
+    assert!(body.contains("<title>Garrix errors</title>"));
 }
 
 #[tokio::test]
@@ -469,5 +469,5 @@ async fn settings_need_the_token_and_demo_is_read_only() {
         .text()
         .await
         .unwrap();
-    assert!(page.contains("<title>walldeck settings</title>"));
+    assert!(page.contains("<title>Garrix settings</title>"));
 }

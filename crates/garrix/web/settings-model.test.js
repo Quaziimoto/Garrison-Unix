@@ -1,4 +1,4 @@
-// Run: node --test crates/walldeck/web/*.test.js
+// Run: node --test crates/garrix/web/*.test.js
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -70,10 +70,10 @@ test("quickProblems catches the obvious", () => {
 
 test("quickProblems checks GitHub repo names", () => {
   const cfg = { display: { panels: ["servers"] }, host: [], checkin: [], sports: { team: [] },
-    github: { repo: [{ name: "me/walldeck" }, { name: "walldeck" }, { name: "me/walldeck" }] } };
+    github: { repo: [{ name: "me/garrix" }, { name: "garrix" }, { name: "me/garrix" }] } };
   assert.deepEqual(SM.quickProblems(cfg), [
-    'GitHub repo "walldeck" should look like owner/name.',
-    'GitHub repo "me/walldeck" is listed twice.',
+    'GitHub repo "garrix" should look like owner/name.',
+    'GitHub repo "me/garrix" is listed twice.',
   ]);
 });
 

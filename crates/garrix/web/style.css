@@ -1,4 +1,4 @@
-/* walldeck TV page. Designed at 1920×1080 CSS px for reading from 2 to 3 m:
+/* Garrix TV page. Designed at 1920×1080 CSS px for reading from 2 to 3 m:
    text 24 px minimum, titles 32 px, the status line 48 px. Calm warm grey when all is
    well; colour fills a tile only when it needs attention. */
 :root {
@@ -222,7 +222,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .news-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.25; }
 .news-meta { color: var(--faint); font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* walldeck unreachable */
+/* Garrix unreachable */
 .offline { position: fixed; inset: 0; background: rgba(27,26,24,.55); display: flex; align-items: center; justify-content: center; }
 .offline[hidden] { display: none; }
 .offline-box { position: relative; background: var(--panel); border: 3px solid var(--warn); border-radius: 18px;

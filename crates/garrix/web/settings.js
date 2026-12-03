@@ -1,5 +1,5 @@
-// walldeck settings page: edits a copy of the config and saves it with POST /api/config.
-// The server validates and writes walldeck.toml; the wall picks it up within ~2 s.
+// Garrix settings page: edits a copy of the config and saves it with POST /api/config.
+// The server validates and writes garrix.toml; the wall picks it up within ~2 s.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -175,8 +175,8 @@ function errorsSection() {
         field("Name", text(j.name, (v) => { j.name = v; }), "Letters, digits, - _ ."),
         field("Expected every (hours)", number(j.every_hours, (v) => (j.every_hours = v), { min: 0.05, step: 0.5, int: false })),
         field("Grace (minutes)", number(j.grace_minutes, (v) => (j.grace_minutes = v), { min: 0 })),
-        field("Runs on", text(j.host, (v) => (j.host = v || null), { placeholder: "walldeck" }), "Machine name shown with the error.")),
-      el("code", { class: "snippet" }, `curl -fsS -X POST ${meta.needs_token ? '-H "Authorization: Bearer $WALLDECK_TOKEN" ' : ""}${origin}/api/checkin/${j.name || "<name>"}`))),
+        field("Runs on", text(j.host, (v) => (j.host = v || null), { placeholder: "garrix" }), "Machine name shown with the error.")),
+      el("code", { class: "snippet" }, `curl -fsS -X POST ${meta.needs_token ? '-H "Authorization: Bearer $GARRIX_TOKEN" ' : ""}${origin}/api/checkin/${j.name || "<name>"}`))),
     el("button", { type: "button", onclick: () => {
       jobs.push({ name: `job-${jobs.length + 1}`, every_hours: 24, grace_minutes: 60, host: null }); redraw(); changed();
     } }, "+ Add check-in"),
@@ -217,7 +217,7 @@ function sportsSection() {
             el("div", { class: "grid", style: "margin-top:8px" }, addLeague, custom)),
           "Add cups while the team is in them.", true) : null,
           espn ? null : el("p", { class: "lead", style: "grid-column:1/-1;color:var(--muted);margin:0" },
-            "Needs a free PandaScore token in PANDASCORE_TOKEN on the walldeck machine.")));
+            "Needs a free PandaScore token in PANDASCORE_TOKEN on the Garrix machine.")));
     }),
     el("button", { type: "button", onclick: () => {
       teams.push({ name: "New team", provider: "espn", id: "", leagues: [] }); redraw(); changed();
@@ -246,7 +246,7 @@ function githubSection() {
       field("Check every (seconds)", number(g.poll_seconds, (v) => (g.poll_seconds = v), { min: 60 }),
         "With a token. Without one, at most every 10 minutes (GitHub's limit is 60 requests an hour).")),
     el("p", { class: "lead", style: "margin:10px 0 0;color:var(--muted)" },
-      "Private repos and pull requests need a read-only GITHUB_TOKEN on the walldeck machine (a fine-grained token with Actions and Pull requests read access)."),
+      "Private repos and pull requests need a read-only GITHUB_TOKEN on the Garrix machine (a fine-grained token with Actions and Pull requests read access)."),
   ]);
 }
 
@@ -294,10 +294,10 @@ function housekeepingSection() {
   return section("Housekeeping", "Problems here show quietly in the wall's footer.", () => [
     el("div", { class: "grid" },
       field("Dead-man check address", text(dm.url, (v) => (dm.url = v.trim() || null), { placeholder: "https://hc-ping.com/…" }),
-        "walldeck pings this while it runs, so a service like healthchecks.io can tell you when the wall box dies. Empty turns it off.", true),
+        "Garrix pings this while it runs, so a service like healthchecks.io can tell you when the wall box dies. Empty turns it off.", true),
       field("Ping every (seconds)", number(dm.every_seconds, (v) => (dm.every_seconds = v), { min: 30 })),
-      field("Back up to folder", text(b.dir, (v) => (b.dir = v.trim() || null), { placeholder: "/mnt/nas/walldeck" }),
-        "Daily copy of walldeck.toml and the error history. A mounted share keeps it off the Pi. Empty turns it off.", true),
+      field("Back up to folder", text(b.dir, (v) => (b.dir = v.trim() || null), { placeholder: "/mnt/nas/garrix" }),
+        "Daily copy of garrix.toml and the error history. A mounted share keeps it off the Pi. Empty turns it off.", true),
       field("Backups to keep", number(b.keep, (v) => (b.keep = v), { min: 1, max: 365 }))),
   ]);
 }
@@ -356,7 +356,7 @@ async function load() {
     if (!body.writable) notice("warn", "Demo mode: you can look around, but settings can't be saved.");
     render();
   } catch (e) {
-    notice("err", `Can't reach walldeck: ${e}`);
+    notice("err", `Can't reach Garrix: ${e}`);
   }
 }
 
@@ -382,24 +382,24 @@ async function save() {
     const r = await fetch("/api/config", { method: "POST", headers, body: JSON.stringify(cfg) });
     const body = await r.json().catch(() => ({}));
     if (r.status === 401 || r.status === 403) {
-      notice("err", meta.needs_token ? "The token was missing or wrong." : "Saving is only allowed from the walldeck machine itself, or with a token (WALLDECK_TOKEN).");
+      notice("err", meta.needs_token ? "The token was missing or wrong." : "Saving is only allowed from the Garrix machine itself, or with a token (GARRIX_TOKEN).");
     } else if (!r.ok) {
-      notice("err", "Not saved. walldeck found these problems:", body.problems || [`HTTP ${r.status}`]);
+      notice("err", "Not saved. Garrix found these problems:", body.problems || [`HTTP ${r.status}`]);
     } else {
       saved = cfg;
       draft = structuredClone(cfg);
       render();
       notice("ok", "Saved. The wall updates within a few seconds.",
-        body.restart_needed ? ["The listen address changed: restart walldeck for that part to apply."] : []);
+        body.restart_needed ? ["The listen address changed: restart Garrix for that part to apply."] : []);
     }
   } catch (e) {
-    notice("err", `Can't reach walldeck: ${e}`);
+    notice("err", `Can't reach Garrix: ${e}`);
   }
   changed();
 }
 
-$("token").value = store.get("walldeck-token");
-$("token").addEventListener("change", (e) => store.set("walldeck-token", e.target.value));
+$("token").value = store.get("garrix-token");
+$("token").addEventListener("change", (e) => store.set("garrix-token", e.target.value));
 $("save").addEventListener("click", save);
 $("revert").addEventListener("click", () => { draft = structuredClone(saved); notice(); render(); });
 window.addEventListener("beforeunload", (e) => {
