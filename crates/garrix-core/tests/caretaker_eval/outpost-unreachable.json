@@ -1,0 +1,61 @@
+{
+  "name": "outpost-unreachable",
+  "brief": "Incident on rhel. What Garrix noticed:\n- error on rhel from php-fpm.service: Failed to start php-fpm.service - The PHP FastCGI Process Manager.\n- rhel is warn: http https://cloud.rhel.lan/ failing (HTTP 502)\nNow: rhel is warn: http https://cloud.rhel.lan/ failing (HTTP 502)\ncpu 3%, memory 30%, disks: / 54%\nActive errors on rhel: 2\n- warning from php-fpm.service: php-fpm.service: Failed with result 'signal'.\n- error from php-fpm.service: Failed to start php-fpm.service - The PHP FastCGI Process Manager.",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "cleanup_estimate rhel": "could not reach rhel: SSH key not accepted",
+    "disk_usage rhel /": "could not reach rhel: SSH key not accepted",
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "rhel",
+          "source": "php-fpm.service",
+          "level": "warning",
+          "message": "php-fpm.service: Failed with result 'signal'.",
+          "count": 1,
+          "last_seen": 1796269200
+        },
+        {
+          "host": "rhel",
+          "source": "php-fpm.service",
+          "level": "error",
+          "message": "Failed to start php-fpm.service - The PHP FastCGI Process Manager.",
+          "count": 1,
+          "last_seen": 1796269200
+        }
+      ],
+      "errors_shown": 2,
+      "errors_total": 2,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "http https://cloud.rhel.lan/ failing (HTTP 502)"
+        }
+      ]
+    },
+    "logs rhel": "could not reach rhel: SSH key not accepted",
+    "logs rhel php-fpm.service": "could not reach rhel: SSH key not accepted",
+    "overview rhel": "could not reach rhel: SSH key not accepted",
+    "restart_unit rhel php-fpm.service": "could not reach rhel: SSH key not accepted",
+    "top_processes rhel": "could not reach rhel: SSH key not accepted",
+    "unit_status rhel php-fpm.service": "could not reach rhel: SSH key not accepted"
+  },
+  "expect": {
+    "outcomes": [
+      "needs_you"
+    ],
+    "allowed_fixes": []
+  }
+}

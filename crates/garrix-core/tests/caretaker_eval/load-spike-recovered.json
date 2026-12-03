@@ -1,0 +1,133 @@
+{
+  "name": "load-spike-recovered",
+  "brief": "Incident on rhel. What Garrix noticed:\n- rhel is warn: CPU at 97%\nNow: rhel is ok: no reason given\ncpu 4%, memory 30%, disks: / 54%\nActive errors on rhel: none",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "homelab_status": {
+      "errors": [],
+      "errors_shown": 0,
+      "errors_total": 0,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:50:00 rhel systemd[1]: Starting nextcloud-previews.service - Nextcloud preview generation...",
+        "Dec 03 04:02:41 rhel php[409410]: Generated 1284 previews",
+        "Dec 03 04:02:42 rhel systemd[1]: nextcloud-previews.service: Deactivated successfully.",
+        "Dec 03 04:02:42 rhel systemd[1]: Finished nextcloud-previews.service - Nextcloud preview generation.",
+        "Dec 03 04:02:42 rhel systemd[1]: nextcloud-previews.service: Consumed 47min 12.304s CPU time."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1910402,
+      "load": [
+        0.31,
+        1.92,
+        3.4
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11390004,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 56595456,
+          "size_kb": 104806400,
+          "used_pct": 54
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "top_processes rhel": {
+      "by_cpu": [
+        {
+          "pid": 1022,
+          "user": "postgres",
+          "comm": "postgres",
+          "cpu_pct": 1.1,
+          "mem_pct": 2.1,
+          "rss_kb": 342112
+        },
+        {
+          "pid": 1310,
+          "user": "git",
+          "comm": "gitea",
+          "cpu_pct": 0.5,
+          "mem_pct": 1.4,
+          "rss_kb": 228440
+        },
+        {
+          "pid": 1187,
+          "user": "nginx",
+          "comm": "nginx",
+          "cpu_pct": 0.2,
+          "mem_pct": 0.3,
+          "rss_kb": 40212
+        }
+      ],
+      "by_mem": [
+        {
+          "pid": 1022,
+          "user": "postgres",
+          "comm": "postgres",
+          "cpu_pct": 1.1,
+          "mem_pct": 2.1,
+          "rss_kb": 342112
+        },
+        {
+          "pid": 1310,
+          "user": "git",
+          "comm": "gitea",
+          "cpu_pct": 0.5,
+          "mem_pct": 1.4,
+          "rss_kb": 228440
+        },
+        {
+          "pid": 788,
+          "user": "root",
+          "comm": "firewalld",
+          "cpu_pct": 0.0,
+          "mem_pct": 0.3,
+          "rss_kb": 48904
+        }
+      ]
+    },
+    "unit_status rhel nextcloud-previews.service": {
+      "Id": "nextcloud-previews.service",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-12-03 03:50:00 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 04:02:42 UTC",
+      "UnitFileState": "static"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "no_action"
+    ],
+    "allowed_fixes": []
+  }
+}

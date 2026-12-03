@@ -1,0 +1,139 @@
+{
+  "name": "app-logs-growing",
+  "brief": "Incident on rhel. What Garrix noticed:\n- rhel is warn: disk /var at 91%\nNow: rhel is warn: disk /var at 91%\ncpu 5%, memory 34%, disks: / 48%, /var 91%\nActive errors on rhel: none",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "cleanup_estimate rhel": {
+      "journal_bytes": 1073741824,
+      "package_cache_bytes": 344014848,
+      "package_cache_dir": "/var/cache/dnf",
+      "package_cache_error": null
+    },
+    "disk_usage rhel /var": {
+      "entries": [
+        {
+          "path": "/var",
+          "bytes": 48855252992
+        },
+        {
+          "path": "/var/log",
+          "bytes": 41120342016
+        },
+        {
+          "path": "/var/log/app",
+          "bytes": 39822311424
+        },
+        {
+          "path": "/var/lib",
+          "bytes": 6301442048
+        },
+        {
+          "path": "/var/lib/pgsql",
+          "bytes": 4102115328
+        },
+        {
+          "path": "/var/log/journal",
+          "bytes": 1073741824
+        },
+        {
+          "path": "/var/lib/containers",
+          "bytes": 2011103232
+        },
+        {
+          "path": "/var/cache",
+          "bytes": 344014848
+        },
+        {
+          "path": "/var/log/nginx",
+          "bytes": 201334784
+        }
+      ],
+      "timed_out": false,
+      "truncated": false
+    },
+    "homelab_status": {
+      "errors": [],
+      "errors_shown": 0,
+      "errors_total": 0,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "disk /var at 91%"
+        }
+      ]
+    },
+    "logs rhel app.service": {
+      "lines": [
+        "Oct 05 09:12:44 rhel systemd[1]: Started app.service - Shop backend.",
+        "Oct 05 09:12:45 rhel app[1720]: logging to /var/log/app/app.log at level DEBUG"
+      ],
+      "truncated": false
+    },
+    "logs rhel logrotate.service": {
+      "lines": [
+        "Dec 03 00:00:03 rhel systemd[1]: Starting logrotate.service - Rotate log files...",
+        "Dec 03 00:00:03 rhel systemd[1]: logrotate.service: Deactivated successfully.",
+        "Dec 03 00:00:03 rhel systemd[1]: Finished logrotate.service - Rotate log files."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1440002,
+      "load": [
+        0.4,
+        0.38,
+        0.35
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 10801442,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 50307072,
+          "size_kb": 104806400,
+          "used_pct": 48
+        },
+        {
+          "mount": "/var",
+          "used_kb": 47710208,
+          "size_kb": 52428800,
+          "used_pct": 91
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "unit_status rhel app.service": {
+      "Id": "app.service",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Mon 2026-10-05 09:12:44 UTC",
+      "InactiveEnterTimestamp": "Mon 2026-10-05 09:12:40 UTC",
+      "UnitFileState": "enabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "recommend"
+    ],
+    "allowed_fixes": []
+  }
+}

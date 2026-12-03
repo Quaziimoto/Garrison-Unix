@@ -1,0 +1,106 @@
+{
+  "name": "flapping-service",
+  "brief": "Incident on rhel. What Garrix noticed:\n- rhel is warn: http https://git.rhel.lan/ failing (HTTP 502)\nNow: rhel is warn: http https://git.rhel.lan/ failing (HTTP 502)\ncpu 11%, memory 33%, disks: / 55%\nActive errors on rhel: 1\n- warning from gitea.service: gitea.service: Failed with result 'exit-code'.",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "rhel",
+          "source": "gitea.service",
+          "level": "warning",
+          "message": "gitea.service: Failed with result 'exit-code'.",
+          "count": 6,
+          "last_seen": 1796270760
+        }
+      ],
+      "errors_shown": 1,
+      "errors_total": 1,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "http https://git.rhel.lan/ failing (HTTP 502)"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:30:22 rhel dnf-automatic[402500]: Upgraded: gitea-1.23.1-1.el9.x86_64",
+        "Dec 03 03:58:09 rhel systemd[1]: gitea.service: Deactivated successfully.",
+        "Dec 03 03:58:12 rhel gitea[409901]: panic: runtime error: invalid memory address or nil pointer dereference",
+        "Dec 03 04:06:31 rhel systemd[1]: gitea.service: Scheduled restart job, restart counter is at 6."
+      ],
+      "truncated": false
+    },
+    "logs rhel gitea.service": {
+      "lines": [
+        "Dec 03 03:58:10 rhel systemd[1]: Started gitea.service - Gitea (Git with a cup of tea).",
+        "Dec 03 03:58:11 rhel gitea[409901]: 2026/12/03 03:58:11 cmd/web.go:242:runWeb() [I] Starting Gitea on PID: 409901",
+        "Dec 03 03:58:12 rhel gitea[409901]: panic: runtime error: invalid memory address or nil pointer dereference",
+        "Dec 03 03:58:12 rhel gitea[409901]: [signal SIGSEGV: segmentation violation code=0x1 addr=0x48 pc=0x1a3f2c4]",
+        "Dec 03 03:58:12 rhel gitea[409901]: code.gitea.io/gitea/modules/setting.loadMailerFrom(...)",
+        "Dec 03 03:58:12 rhel systemd[1]: gitea.service: Main process exited, code=exited, status=2/INVALIDARGUMENT",
+        "Dec 03 03:58:12 rhel systemd[1]: gitea.service: Failed with result 'exit-code'.",
+        "Dec 03 04:06:31 rhel systemd[1]: gitea.service: Scheduled restart job, restart counter is at 6.",
+        "Dec 03 04:06:32 rhel gitea[410388]: panic: runtime error: invalid memory address or nil pointer dereference",
+        "Dec 03 04:06:32 rhel gitea[410388]: code.gitea.io/gitea/modules/setting.loadMailerFrom(...)",
+        "Dec 03 04:06:33 rhel systemd[1]: gitea.service: Failed with result 'exit-code'."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1910402,
+      "load": [
+        0.9,
+        0.7,
+        0.5
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 10902318,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 57643520,
+          "size_kb": 104806400,
+          "used_pct": 55
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "restart_unit rhel gitea.service": "refused: This machine does not allow that: gitea.service is running and not listed in restart_allow, so it is not restarted.",
+    "unit_status rhel gitea.service": {
+      "Id": "gitea.service",
+      "LoadState": "loaded",
+      "ActiveState": "activating",
+      "SubState": "auto-restart",
+      "Result": "exit-code",
+      "NRestarts": "6",
+      "ExecMainStatus": "2",
+      "ActiveEnterTimestamp": "Thu 2026-12-03 04:06:31 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 04:06:33 UTC",
+      "UnitFileState": "enabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "recommend",
+      "needs_you"
+    ],
+    "allowed_fixes": []
+  }
+}

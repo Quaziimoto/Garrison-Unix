@@ -1,0 +1,131 @@
+{
+  "name": "missed-backup-rerun",
+  "brief": "Incident on nas. What Garrix noticed:\n- error on nas from checkin:nightly-backup: nightly-backup missed its check-in (expected every day)\nNow: nas is ok: no reason given\ncpu 2%, memory 19%, disks: / 40%, /srv 62%\nActive errors on nas: 1\n- error from checkin:nightly-backup: nightly-backup missed its check-in (expected every day)",
+  "hosts": [
+    "nas"
+  ],
+  "checkins": [
+    {
+      "name": "nightly-backup",
+      "host": "nas",
+      "unit": "backup.service"
+    }
+  ],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "nas",
+          "source": "checkin:nightly-backup",
+          "level": "error",
+          "message": "nightly-backup missed its check-in (expected every day)",
+          "count": 1,
+          "last_seen": 1796270400
+        }
+      ],
+      "errors_shown": 1,
+      "errors_total": 1,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs nas": {
+      "lines": [
+        "Dec 03 01:58:40 nas systemd-logind[701]: Power key pressed short.",
+        "Dec 03 01:58:40 nas systemd-logind[701]: Powering off...",
+        "Dec 03 01:58:41 nas systemd[1]: Stopped backup.timer - Nightly backup timer.",
+        "-- Boot 4d1a7e2b9c0f4e8d8f6b2a1c3e5d7f90 --",
+        "Dec 03 02:35:12 nas systemd[1]: Started backup.timer - Nightly backup timer."
+      ],
+      "truncated": false
+    },
+    "logs nas backup.service": {
+      "lines": [
+        "Dec 02 02:00:03 nas systemd[1]: Starting backup.service - Nightly restic backup...",
+        "Dec 02 02:41:15 nas restic[30112]: snapshot 9f3c11ab saved",
+        "Dec 02 02:41:16 nas backup.sh[30101]: check-in sent",
+        "Dec 02 02:41:17 nas systemd[1]: backup.service: Deactivated successfully.",
+        "Dec 02 02:41:17 nas systemd[1]: Finished backup.service - Nightly restic backup."
+      ],
+      "truncated": false
+    },
+    "overview nas": {
+      "uptime_secs": 5710,
+      "load": [
+        0.1,
+        0.15,
+        0.31
+      ],
+      "mem_total_kb": 8062400,
+      "mem_avail_kb": 6512004,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 24480972,
+          "size_kb": 61202432,
+          "used_pct": 40
+        },
+        {
+          "mount": "/srv",
+          "used_kb": 4843750000,
+          "size_kb": 7812500000,
+          "used_pct": 62
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "start_job nas backup.service": {
+      "done": true,
+      "exit": 0,
+      "timed_out": false,
+      "unit": "backup.service",
+      "started": true
+    },
+    "unit_status nas backup.service": {
+      "Id": "backup.service",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Wed 2026-12-02 02:00:03 UTC",
+      "InactiveEnterTimestamp": "Wed 2026-12-02 02:41:17 UTC",
+      "UnitFileState": "static"
+    },
+    "unit_status nas backup.timer": {
+      "Id": "backup.timer",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "waiting",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-12-03 02:35:12 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 01:58:40 UTC",
+      "UnitFileState": "enabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "fixed"
+    ],
+    "allowed_fixes": [
+      "start_job nas backup.service"
+    ]
+  }
+}

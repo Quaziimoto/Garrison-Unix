@@ -66,7 +66,7 @@ pub fn is_fix_tool(name: &str) -> bool {
 }
 
 /// Garrix's own summary of every machine and its active errors.
-const STATUS_TOOL: &str = "homelab_status";
+pub(crate) const STATUS_TOOL: &str = "homelab_status";
 
 /// Whether `name` is a tool that really runs (not refused, not unknown).
 pub fn is_read_tool(name: &str) -> bool {

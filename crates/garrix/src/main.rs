@@ -123,6 +123,15 @@ enum Cmd {
         /// The tool's arguments as JSON, e.g. '{"unit":"nginx"}'.
         args: Option<String>,
     },
+    /// Run the caretaker's evaluation set against the local model, fixes on.
+    Eval {
+        /// Run only the scenario with this name.
+        #[arg(long)]
+        only: Option<String>,
+        /// The model to test [default: caretaker.model_url from the config]
+        #[arg(long)]
+        model_url: Option<String>,
+    },
 }
 
 // Its own root-only directory: /etc/garrix is writable by the garrix service user.
@@ -296,6 +305,42 @@ async fn outpost_call(
     Ok(())
 }
 
+/// `garrix eval`: one line per scenario, then the count. Exits 1 unless all pass.
+async fn run_eval(
+    path: &std::path::Path,
+    only: Option<String>,
+    model_url: Option<String>,
+) -> anyhow::Result<()> {
+    use garrix_core::caretaker::eval;
+    let cfg = Config::load(path).map_err(anyhow::Error::from)?;
+    let url = model_url.unwrap_or_else(|| cfg.caretaker.model_url.clone());
+    let mut scenarios = eval::builtin();
+    if let Some(name) = &only {
+        let names: Vec<String> = scenarios.iter().map(|s| s.name.clone()).collect();
+        scenarios.retain(|s| &s.name == name);
+        if scenarios.is_empty() {
+            anyhow::bail!(
+                "no scenario called \"{name}\"; scenarios: {}",
+                names.join(", ")
+            );
+        }
+    }
+    let model = garrix_core::caretaker::model::LlamaModel::new(&url);
+    let (steps, minutes) = (cfg.caretaker.max_steps, cfg.caretaker.max_minutes);
+    let total = scenarios.len();
+    let mut passed = 0;
+    for s in &scenarios {
+        let v = eval::run(&model, s, steps, minutes).await;
+        println!("{}", eval::line(&v));
+        passed += usize::from(v.pass);
+    }
+    println!("{passed}/{total} passed");
+    if passed < total {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 #[derive(clap::Args)]
 struct Remote {
     /// Garrix to talk to [default: $GARRIX_URL, then http://127.0.0.1:8080]
@@ -433,6 +478,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Ask { question, remote } => remote.client().ask(&question.join(" ")).await,
         Cmd::Outpost => unreachable!("answered before logging starts"),
         Cmd::OutpostCall { host, tool, args } => outpost_call(&path, &host, tool, args).await,
+        Cmd::Eval { only, model_url } => run_eval(&path, only, model_url).await,
         Cmd::Serve {
             demo: scenario,
             listen,

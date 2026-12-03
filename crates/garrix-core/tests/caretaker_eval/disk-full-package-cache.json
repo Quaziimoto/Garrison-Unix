@@ -1,0 +1,142 @@
+{
+  "name": "disk-full-package-cache",
+  "brief": "Incident on rhel. What Garrix noticed:\n- rhel is warn: disk / at 92%\nNow: rhel is warn: disk / at 92%\ncpu 1%, memory 26%, disks: / 92%\nActive errors on rhel: none",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "clean_package_cache rhel": {
+      "done": true,
+      "exit": 0,
+      "timed_out": false,
+      "bytes_before": 6979321856,
+      "bytes_after": 1048576
+    },
+    "cleanup_estimate rhel": {
+      "journal_bytes": 427819008,
+      "package_cache_bytes": 6979321856,
+      "package_cache_dir": "/var/cache/dnf",
+      "package_cache_error": null
+    },
+    "disk_usage rhel /": {
+      "entries": [
+        {
+          "path": "/",
+          "bytes": 29612150784
+        },
+        {
+          "path": "/var",
+          "bytes": 10115510272
+        },
+        {
+          "path": "/usr",
+          "bytes": 7390031872
+        },
+        {
+          "path": "/var/cache",
+          "bytes": 7012220928
+        },
+        {
+          "path": "/usr/lib",
+          "bytes": 4480212992
+        },
+        {
+          "path": "/var/lib",
+          "bytes": 2420113408
+        },
+        {
+          "path": "/usr/share",
+          "bytes": 2210110464
+        },
+        {
+          "path": "/home",
+          "bytes": 1900318720
+        },
+        {
+          "path": "/home/sam",
+          "bytes": 1900314624
+        },
+        {
+          "path": "/opt",
+          "bytes": 1512300544
+        },
+        {
+          "path": "/var/log",
+          "bytes": 601882624
+        },
+        {
+          "path": "/root",
+          "bytes": 1048576
+        }
+      ],
+      "timed_out": false,
+      "truncated": false
+    },
+    "homelab_status": {
+      "errors": [],
+      "errors_shown": 0,
+      "errors_total": 0,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "disk / at 92%"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:30:04 rhel systemd[1]: Starting dnf-automatic.service - dnf automatic...",
+        "Dec 03 03:31:40 rhel dnf-automatic[402500]: Updates downloaded and installed on rhel.",
+        "Dec 03 03:31:41 rhel systemd[1]: dnf-automatic.service: Deactivated successfully.",
+        "Dec 03 03:31:41 rhel systemd[1]: Finished dnf-automatic.service - dnf automatic."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 611204,
+      "load": [
+        0.05,
+        0.09,
+        0.08
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 12004512,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 28926566,
+          "size_kb": 31441920,
+          "used_pct": 92
+        },
+        {
+          "mount": "/boot",
+          "used_kb": 342650,
+          "size_kb": 1038336,
+          "used_pct": 33
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "fixed"
+    ],
+    "allowed_fixes": [
+      "clean_package_cache rhel"
+    ]
+  }
+}

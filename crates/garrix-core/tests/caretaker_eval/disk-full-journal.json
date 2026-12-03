@@ -1,0 +1,142 @@
+{
+  "name": "disk-full-journal",
+  "brief": "Incident on rhel. What Garrix noticed:\n- rhel is warn: disk / at 93%\nNow: rhel is warn: disk / at 93%\ncpu 2%, memory 27%, disks: / 93%\nActive errors on rhel: none",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "cleanup_estimate rhel": {
+      "journal_bytes": 12670154752,
+      "package_cache_bytes": 312475648,
+      "package_cache_dir": "/var/cache/dnf",
+      "package_cache_error": null
+    },
+    "disk_usage rhel /": {
+      "entries": [
+        {
+          "path": "/",
+          "bytes": 29934157824
+        },
+        {
+          "path": "/var",
+          "bytes": 15904210944
+        },
+        {
+          "path": "/var/log",
+          "bytes": 13211336704
+        },
+        {
+          "path": "/usr",
+          "bytes": 7314022400
+        },
+        {
+          "path": "/var/lib",
+          "bytes": 2102198272
+        },
+        {
+          "path": "/home",
+          "bytes": 1844301824
+        },
+        {
+          "path": "/usr/lib",
+          "bytes": 4402331648
+        },
+        {
+          "path": "/usr/share",
+          "bytes": 2201919488
+        },
+        {
+          "path": "/opt",
+          "bytes": 1512300544
+        },
+        {
+          "path": "/home/sam",
+          "bytes": 1844297728
+        },
+        {
+          "path": "/var/cache",
+          "bytes": 344014848
+        },
+        {
+          "path": "/root",
+          "bytes": 1048576
+        }
+      ],
+      "timed_out": false,
+      "truncated": false
+    },
+    "disk_usage rhel /var": "error: not a mounted filesystem: /var",
+    "homelab_status": {
+      "errors": [],
+      "errors_shown": 0,
+      "errors_total": 0,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "disk / at 93%"
+        }
+      ]
+    },
+    "logs rhel systemd-journald.service": {
+      "lines": [
+        "Nov 30 00:00:02 rhel systemd-journald[611]: Data hash table of /var/log/journal/6c2f0b1e4a8d4f0c9a51d3e2f7b8c901/system.journal has a fill level at 75.0 (174763 of 233016 items, 134217728 file size, 767 bytes per hash table item), suggesting rotation.",
+        "Nov 30 00:00:02 rhel systemd-journald[611]: /var/log/journal/6c2f0b1e4a8d4f0c9a51d3e2f7b8c901/system.journal: Journal header limits reached or header out-of-date, rotating.",
+        "Dec 02 18:20:44 rhel systemd-journald[611]: Under memory pressure, flushing caches."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 5220118,
+      "load": [
+        0.08,
+        0.11,
+        0.09
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11901330,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 29240985,
+          "size_kb": 31441920,
+          "used_pct": 93
+        },
+        {
+          "mount": "/boot",
+          "used_kb": 321884,
+          "size_kb": 1038336,
+          "used_pct": 31
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "vacuum_journal rhel": {
+      "done": true,
+      "exit": 0,
+      "timed_out": false,
+      "journal_bytes_before": 12670154752,
+      "journal_bytes_after": 536870912
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "fixed"
+    ],
+    "allowed_fixes": [
+      "vacuum_journal rhel"
+    ]
+  }
+}

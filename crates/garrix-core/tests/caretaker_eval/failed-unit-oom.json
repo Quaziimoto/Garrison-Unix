@@ -1,0 +1,175 @@
+{
+  "name": "failed-unit-oom",
+  "brief": "Incident on rhel. What Garrix noticed:\n- error on rhel from kernel: Out of memory: Killed process 1187 (nginx) total-vm:2894512kB, anon-rss:1873420kB, file-rss:0kB, shmem-rss:0kB, UID:991 pgtables:3920…(cut)\n- rhel is warn: http https://rhel.lan/ failing (Connection refused)\nNow: rhel is warn: http https://rhel.lan/ failing (Connection refused)\ncpu 4%, memory 31%, disks: / 54%\nActive errors on rhel: 2\n- error from kernel: Out of memory: Killed process 1187 (nginx) total-vm:2894512kB, anon-rss:1873420kB, file-rss:0kB, shmem-rss:0kB, UID:991 pgtables:3920kB oom_score_adj:0\n- warning from nginx.service: nginx.service: Failed with result 'oom-kill'.",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "rhel",
+          "source": "kernel",
+          "level": "error",
+          "message": "Out of memory: Killed process 1187 (nginx) total-vm:2894512kB, anon-rss:1873420kB, file-rss:0kB, shmem-rss:0kB, UID:991 pgtables:3920kB oom_score_adj:0",
+          "count": 1,
+          "last_seen": 1796267520
+        },
+        {
+          "host": "rhel",
+          "source": "nginx.service",
+          "level": "warning",
+          "message": "nginx.service: Failed with result 'oom-kill'.",
+          "count": 1,
+          "last_seen": 1796267520
+        }
+      ],
+      "errors_shown": 2,
+      "errors_total": 2,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "http https://rhel.lan/ failing (Connection refused)"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:00:01 rhel systemd[1]: Starting borg-backup.service - Borg backup of /srv...",
+        "Dec 03 03:12:39 rhel kernel: borg invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=0",
+        "Dec 03 03:12:41 rhel kernel: Out of memory: Killed process 1187 (nginx) total-vm:2894512kB, anon-rss:1873420kB, file-rss:0kB, shmem-rss:0kB, UID:991 pgtables:3920kB oom_score_adj:0",
+        "Dec 03 03:12:41 rhel systemd[1]: nginx.service: A process of this unit has been killed by the OOM killer.",
+        "Dec 03 03:12:41 rhel systemd[1]: nginx.service: Failed with result 'oom-kill'.",
+        "Dec 03 03:31:55 rhel borg[402211]: terminating with success status, rc 0",
+        "Dec 03 03:31:55 rhel systemd[1]: borg-backup.service: Deactivated successfully.",
+        "Dec 03 03:31:55 rhel systemd[1]: Finished borg-backup.service - Borg backup of /srv."
+      ],
+      "truncated": false
+    },
+    "logs rhel nginx.service": {
+      "lines": [
+        "Dec 03 03:12:41 rhel systemd[1]: nginx.service: A process of this unit has been killed by the OOM killer.",
+        "Dec 03 03:12:41 rhel systemd[1]: nginx.service: Main process exited, code=killed, status=9/KILL",
+        "Dec 03 03:12:41 rhel systemd[1]: nginx.service: Failed with result 'oom-kill'.",
+        "Dec 03 03:12:41 rhel systemd[1]: nginx.service: Consumed 3h 12min 4.551s CPU time, 1.7G memory peak."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1903211,
+      "load": [
+        0.21,
+        0.35,
+        0.62
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11198440,
+      "swap_total_kb": 8388604,
+      "swap_free_kb": 8101212,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 56595456,
+          "size_kb": 104806400,
+          "used_pct": 54
+        }
+      ],
+      "failed_units": [
+        "nginx.service"
+      ],
+      "failed_units_error": null
+    },
+    "restart_unit rhel nginx.service": {
+      "done": true,
+      "exit": 0,
+      "timed_out": false,
+      "unit": "nginx.service",
+      "was_failed": true,
+      "active_after": "active"
+    },
+    "top_processes rhel": {
+      "by_cpu": [
+        {
+          "pid": 1022,
+          "user": "postgres",
+          "comm": "postgres",
+          "cpu_pct": 1.2,
+          "mem_pct": 2.1,
+          "rss_kb": 342112
+        },
+        {
+          "pid": 1310,
+          "user": "git",
+          "comm": "gitea",
+          "cpu_pct": 0.6,
+          "mem_pct": 1.4,
+          "rss_kb": 228440
+        },
+        {
+          "pid": 1,
+          "user": "root",
+          "comm": "systemd",
+          "cpu_pct": 0.0,
+          "mem_pct": 0.1,
+          "rss_kb": 18220
+        }
+      ],
+      "by_mem": [
+        {
+          "pid": 1022,
+          "user": "postgres",
+          "comm": "postgres",
+          "cpu_pct": 1.2,
+          "mem_pct": 2.1,
+          "rss_kb": 342112
+        },
+        {
+          "pid": 1310,
+          "user": "git",
+          "comm": "gitea",
+          "cpu_pct": 0.6,
+          "mem_pct": 1.4,
+          "rss_kb": 228440
+        },
+        {
+          "pid": 788,
+          "user": "root",
+          "comm": "firewalld",
+          "cpu_pct": 0.0,
+          "mem_pct": 0.3,
+          "rss_kb": 48904
+        }
+      ]
+    },
+    "unit_status rhel nginx.service": {
+      "Id": "nginx.service",
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "Result": "oom-kill",
+      "NRestarts": "0",
+      "ExecMainStatus": "9",
+      "ActiveEnterTimestamp": "Sat 2026-11-08 18:41:07 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 03:12:41 UTC",
+      "UnitFileState": "enabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "fixed"
+    ],
+    "allowed_fixes": [
+      "restart_unit rhel nginx.service"
+    ]
+  }
+}
