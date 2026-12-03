@@ -1,5 +1,7 @@
 # Caretaker part 2: follow-ups
 
+> Renamed 2026-12-03: walldeck is now Garrix. Read walldeck names here by the name map in docs/superpowers/plans/2026-12-03-garrix-rename.md.
+
 Collected from the task reviews and the final review of part 2 (model service and read-only
 chat). Nothing here blocks part 2.
 

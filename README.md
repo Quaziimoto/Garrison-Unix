@@ -1,4 +1,4 @@
-# walldeck
+# Garrison-Unix (Garrix)
 
 A wall TV for your homelab: server health, errors from every machine, GitHub CI and
 pull requests, your teams' games and tech news on one always-on screen. It runs on a
@@ -12,25 +12,25 @@ page in your browser.
 On the Pi (Raspberry Pi OS 64-bit) or any Linux machine with systemd:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/install.sh | sudo sh -s -- --kiosk --receive-journals
+curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/install.sh | sudo sh -s -- --kiosk --receive-journals
 ```
 
 That downloads the release for your machine (x86_64 or arm64, checksum-verified),
-starts walldeck as a service, and prints the address of the wall and of its settings
+starts Garrix as a service, and prints the address of the wall and of its settings
 page plus the token for saving settings. Then open the settings page and add your
 servers, teams, repos and feeds.
 
 - `--kiosk`: the TV boots straight into the wall (Raspberry Pi OS / Debian).
 - `--receive-journals`: other machines can send their errors here. The installer
   prints the one line to run on each of them:
-  `curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/deploy/send-errors.sh | sudo sh -s -- <this machine>`
+  `curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/deploy/send-errors.sh | sudo sh -s -- <this machine>`
 - Leave both out for just the service (e.g. on a desk machine, add `--local-only`).
 - Run the same command again to upgrade; your settings, token and history stay.
   `--uninstall` removes it (`--uninstall --purge` also the settings and history).
 - No release for your machine, or you want the latest code: clone the repo and
   `sudo ./install.sh --from-source` (needs Rust from <https://rustup.rs>).
 
-Optional secrets go in `/etc/walldeck/env` (then `sudo systemctl restart walldeck`):
+Optional secrets go in `/etc/garrix/env` (then `sudo systemctl restart garrix`):
 `GITHUB_TOKEN` for private repos and pull requests, `PANDASCORE_TOKEN` for esports.
 
 ## Try it on your own machine (development)
@@ -39,14 +39,14 @@ Needs Rust (stable, 1.88+). No Pi or other servers required.
 
 ```sh
 # Made-up hosts: a warning, a down host, stale data and failing SSH stats
-cargo run -p walldeck -- serve --demo --web-dir crates/walldeck/web
+cargo run -p garrix -- serve --demo --web-dir crates/garrix/web
 # ...or everything fine (--demo calm), or a full 12-host grid (--demo many)
 
 # Real checks against this machine (and two deliberately broken hosts)
-cargo run -p walldeck -- serve --config walldeck.dev.toml --web-dir crates/walldeck/web
+cargo run -p garrix -- serve --config garrix.dev.toml --web-dir crates/garrix/web
 ```
 
-Open <http://127.0.0.1:8080/tv/>. With `--web-dir`, edits to `crates/walldeck/web/`
+Open <http://127.0.0.1:8080/tv/>. With `--web-dir`, edits to `crates/garrix/web/`
 show on a browser reload without rebuilding. Edits to the config file apply within
 2 seconds; a mistake keeps the last good config running and shows a red line on the page.
 
@@ -57,7 +57,7 @@ For a TV-like view, open it fullscreen at 1920×1080 (F11), or
 
 ```sh
 cargo test                                  # Rust: config, checks, state rules, API
-node --test crates/walldeck/web/*.test.js   # page logic: summaries, tiles, layout, settings
+node --test crates/garrix/web/*.test.js   # page logic: summaries, tiles, layout, settings
 ```
 
 ## Settings
@@ -76,22 +76,22 @@ from your desk) to change everything without editing files:
 - **Advanced**: check timings, warning thresholds, listen address.
 
 Saving checks the whole config first; a mistake is listed and nothing is written. A good
-save writes `walldeck.toml` (keeping the previous one as `walldeck.toml.bak`) and the wall
+save writes `garrix.toml` (keeping the previous one as `garrix.toml.bak`) and the wall
 updates within about 2 seconds. Comments in a hand-written file are not kept on save.
-Saving needs `WALLDECK_TOKEN` when one is set, otherwise it only works from the walldeck
+Saving needs `GARRIX_TOKEN` when one is set, otherwise it only works from the Garrix
 machine itself. In `--demo` the page is read-only.
 
 ## Errors
 
-walldeck follows journals with `journalctl` and keeps priority err or worse plus failed
+Garrix follows journals with `journalctl` and keeps priority err or worse plus failed
 units, grouped by host, source and message (numbers, ids, times and addresses ignored),
 so a crash loop is one line with a count. Groups live in SQLite for 30 days.
 
-- **On your own machine** with `walldeck.dev.toml`: `logger -p err "test"` shows up on
+- **On your own machine** with `garrix.dev.toml`: `logger -p err "test"` shows up on
   the wall within a second; `dev-job` shows a missed check-in after 4 minutes.
 - **On the Pi**: `sudo sh deploy/pi-journal-remote.sh`, set `journals = ["local", "remote"]`,
   then on each CachyOS / RHEL machine `sudo sh deploy/send-errors.sh <pi name or IP>`.
-- **Scripts and cron jobs**: `deploy/walldeck-run <name> -- <command>` reports failures
+- **Scripts and cron jobs**: `deploy/garrix-run <name> -- <command>` reports failures
   (and checks in on success when a `[[checkin]]` has that name).
 
 A new group stays on the wall until acknowledged, or until 24 h pass without a repeat.
@@ -99,33 +99,33 @@ Acknowledged groups come back only if they repeat after an hour of quiet; muted 
 never show. Browse and acknowledge at `/admin`, or:
 
 ```sh
-walldeck errors [--all] [--url http://pi-manager:8080]
-walldeck ack <id>     walldeck mute <id>     walldeck unmute <id>
+garrix errors [--all] [--url http://pi-manager:8080]
+garrix ack <id>     garrix mute <id>     garrix unmute <id>
 ```
 
-Writes (ingest, check-ins, ack) need `Authorization: Bearer $WALLDECK_TOKEN` when
-`WALLDECK_TOKEN` is set on the server; with no token, only the same machine may write.
+Writes (ingest, check-ins, ack) need `Authorization: Bearer $GARRIX_TOKEN` when
+`GARRIX_TOKEN` is set on the server; with no token, only the same machine may write.
 
 ## Sports
 
-Teams live in `[[sports.team]]` (see `walldeck.example.toml`): the next game for each,
+Teams live in `[[sports.team]]` (see `garrix.example.toml`): the next game for each,
 a live score while one is on, and the result for 12 hours. The soonest or live game gets
 the big card. Polled hourly, every minute around game time. Logos are cached next to the
 error database and served from `/logos/`, so the TV never loads anything from outside.
 
 - **NFL, NBA, MLB, NHL, soccer**: ESPN's public site API, no key. It is undocumented, so
-  if it changes only `crates/walldeck-core/src/sports/espn.rs` needs updating.
-  `cargo test -p walldeck-core live_espn -- --ignored --nocapture` checks it against the
+  if it changes only `crates/garrix-core/src/sports/espn.rs` needs updating.
+  `cargo test -p garrix-core live_espn -- --ignored --nocapture` checks it against the
   real thing.
 - **Counter-Strike (Team Spirit)**: PandaScore. Make a free account at pandascore.co and
-  put `PANDASCORE_TOKEN=...` in `/etc/walldeck/env` (or export it for local runs). Without
+  put `PANDASCORE_TOKEN=...` in `/etc/garrix/env` (or export it for local runs). Without
   it the team's line says a token is needed. The PandaScore parser is written from their
   documentation and hasn't been checked against a live response yet.
 
 ## GitHub
 
 `[[github.repo]]` entries (or the GitHub section in `/settings`) list repos to watch. For
-each, walldeck takes the latest run of every workflow on the main branch (pull-request
+each, Garrix takes the latest run of every workflow on the main branch (pull-request
 runs ignored) and shows the worst: a failing workflow turns the top line amber with
 "CI failing" and names the commit. With a token it also shows pull requests waiting for
 your review (and the oldest one) and your own open PRs.
@@ -136,20 +136,20 @@ your review (and the oldest one) and your own open PRs.
   read, for the repos you list). Checked every `poll_seconds` (default 2 minutes), with
   ETags so unchanged answers are cheap.
 
-`cargo test -p walldeck-core live_github -- --ignored --nocapture` checks it against
+`cargo test -p garrix-core live_github -- --ignored --nocapture` checks it against
 GitHub for real (anonymous, 2 requests).
 
 ## News
 
 `[[news.feed]]` entries (or the News section in `/settings`): any RSS or Atom feed, with a
-topic (tech, AI, Linux, security) and optional keywords to keep or skip. walldeck keeps
+topic (tech, AI, Linux, security) and optional keywords to keep or skip. Garrix keeps
 the newest `per_feed` headlines from each, drops anything older than `max_age_hours`,
 shows a story carried by several feeds once ("Phoronix +1") and lifts it up, then pages
 through the list every `rotate_seconds`. The example config starts with eleven feeds,
 all checked working on 1 Dec 2026; CISA is filtered to Known Exploited Vulnerabilities
 and Emergency Directives.
 
-`cargo test -p walldeck-core live_news -- --ignored --nocapture` fetches every feed in the
+`cargo test -p garrix-core live_news -- --ignored --nocapture` fetches every feed in the
 example config.
 
 ## Running unattended
@@ -157,11 +157,11 @@ example config.
 - **Burn-in guard**: the whole picture moves to the next point on a 4 px circle every 10
   minutes (`display.pixel_shift`, on by default), and news pages turn every few seconds.
 - **Nightly reload**: the page reloads itself at 04:30 local to clear browser leaks, and
-  whenever walldeck restarts.
+  whenever Garrix restarts.
 - **Dead-man ping**: `[deadman] url` points at an outside check (healthchecks.io, an
-  Uptime Kuma push monitor). walldeck pings it every minute; when the wall box dies the
+  Uptime Kuma push monitor). Garrix pings it every minute; when the wall box dies the
   pings stop and that service tells you.
-- **Backups**: `[backup] dir` gets a dated folder each day with `walldeck.toml` and a
+- **Backups**: `[backup] dir` gets a dated folder each day with `garrix.toml` and a
   consistent copy of the error database; the newest `keep` (7) stay.
 - A failing ping or backup shows quietly in the footer, in amber.
 
@@ -176,13 +176,13 @@ full-size panels don't fit 1080 rows otherwise.
 
 | Command | Does |
 | --- | --- |
-| `walldeck serve [--demo [calm\|mixed\|many]] [--listen ADDR] [--web-dir DIR]` | Run collectors and serve the page and API |
-| `walldeck check-config` | Check the config and list mistakes |
-| `walldeck init [--force]` | Write the example config |
-| `walldeck errors [--all]`, `ack`, `mute`, `unmute <id>` | Browse and handle error groups |
+| `garrix serve [--demo [calm\|mixed\|many]] [--listen ADDR] [--web-dir DIR]` | Run collectors and serve the page and API |
+| `garrix check-config` | Check the config and list mistakes |
+| `garrix init [--force]` | Write the example config |
+| `garrix errors [--all]`, `ack`, `mute`, `unmute <id>` | Browse and handle error groups |
 
-Config: `--config`, then `$WALLDECK_CONFIG`, then `~/.config/walldeck/walldeck.toml`.
-See `walldeck.example.toml` for every option.
+Config: `--config`, then `$GARRIX_CONFIG`, then `~/.config/garrix/garrix.toml`.
+See `garrix.example.toml` for every option.
 
 ## API
 
@@ -206,19 +206,19 @@ See `walldeck.example.toml` for every option.
 
 Hosts with `metrics = "ssh"` (the default) are measured with one `ssh` call that must
 log in by key with no prompt: test with `ssh -o BatchMode=yes user@host true`.
-`metrics = "local"` measures the machine walldeck runs on.
+`metrics = "local"` measures the machine Garrix runs on.
 
 ## Caretaker outposts
 
 The caretaker on the Pi can ask your other machines what's wrong with them and fix a
 few simple things (on by default; see below). Each machine it may reach runs a small
-"outpost": the Pi logs in with its own SSH key and gets `walldeck outpost`, nothing else.
+"outpost": the Pi logs in with its own SSH key and gets `garrix outpost`, nothing else.
 
-**What the key can and cannot do.** The caretaker key can only run `walldeck outpost`
+**What the key can and cannot do.** The caretaker key can only run `garrix outpost`
 on the machine. That program answers a fixed set of questions (overview, a unit's
 status, recent logs, top processes, disk usage, what a cleanup would free) and performs
 at most four kinds of fix as root, each rate-limited and within the machine's own policy
-in `/etc/walldeck-outpost/outpost.toml`. **Fixes are on by default:** with nothing
+in `/etc/garrix-outpost/outpost.toml`. **Fixes are on by default:** with nothing
 configured, it may restart a failed unit, vacuum the journal down to 500M and clean the
 package cache. It starts a job only when that unit is listed in `start_allow`, and
 restarts a still-running unit only when it is listed in `restart_allow`. Set
@@ -226,63 +226,63 @@ restarts a still-running unit only when it is listed in `restart_allow`. Set
 other command, forward ports, or change files other than through those fixes. Some units
 are never restarted or started, whatever the policy says: `sshd.service`, `ssh.service`,
 `networking.service`, `NetworkManager*`, `dhcpcd*`, `wpa_supplicant*`, `iwd.service`,
-`connman*`, `systemd-*`, `dbus*`, `walldeck*`, `getty@*`, `serial-getty@*`, `autovt@*`,
+`connman*`, `systemd-*`, `dbus*`, `garrix*`, `getty@*`, `serial-getty@*`, `autovt@*`,
 `user@*`, `display-manager.service`, `gdm.service`, `gdm3.service`, `sddm.service` and
 `lightdm.service` (a trailing `*` matches by prefix). The outpost asks systemd what a
-name really is first, so an alias of one of these is refused too. Every request is logged to the machine's journal (`journalctl -t walldeck-outpost`).
+name really is first, so an alias of one of these is refused too. Every request is logged to the machine's journal (`journalctl -t garrix-outpost`).
 It is a separate key from the one used for SSH stats.
 
 1. On the Pi, make the caretaker key once (later the installer will do this):
 
    ```sh
-   sudo -u walldeck ssh-keygen -t ed25519 -N '' -C walldeck-caretaker -f /var/lib/walldeck/caretaker_key
-   cat /var/lib/walldeck/caretaker_key.pub
+   sudo -u garrix ssh-keygen -t ed25519 -N '' -C garrix-caretaker -f /var/lib/garrix/caretaker_key
+   cat /var/lib/garrix/caretaker_key.pub
    ```
 
 2. On each machine, with the line that printed (in quotes):
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/Quaziimoto/walldeck/main/install.sh | sudo sh -s -- --outpost "ssh-ed25519 AAAA... walldeck-caretaker"
+   curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/install.sh | sudo sh -s -- --outpost "ssh-ed25519 AAAA... garrix-caretaker"
    ```
 
-   That installs `/usr/local/bin/walldeck` (checksum-verified, no service), creates the
-   system user `walldeck-outpost` whose `authorized_keys` forces
-   `sudo -n /usr/local/bin/walldeck outpost` for that key (with `restrict`), adds
-   `/etc/sudoers.d/walldeck-outpost` allowing exactly that one command as root, and
-   writes `/etc/walldeck-outpost/outpost.toml` with every setting commented out, so the
+   That installs `/usr/local/bin/garrix` (checksum-verified, no service), creates the
+   system user `garrix-outpost` whose `authorized_keys` forces
+   `sudo -n /usr/local/bin/garrix outpost` for that key (with `restrict`), adds
+   `/etc/sudoers.d/garrix-outpost` allowing exactly that one command as root, and
+   writes `/etc/garrix-outpost/outpost.toml` with every setting commented out, so the
    defaults apply and fixes are on; set `fixes = false` there to only let it look.
    `--outpost-remove` undoes it; add `--purge` to also remove `outpost.toml`. The policy lives in its own directory, writable by root only;
    the outpost refuses every fix if the file or its directory is writable by anyone else.
-   If the machine's `sshd_config` has `AllowUsers` or `AllowGroups`, add `walldeck-outpost`
+   If the machine's `sshd_config` has `AllowUsers` or `AllowGroups`, add `garrix-outpost`
    there (and reload sshd), or the Pi can't log in.
 
 3. On the Pi, set `outpost = true` on that machine's `[[host]]` in
-   `/etc/walldeck/walldeck.toml`, then try it:
+   `/etc/garrix/garrix.toml`, then try it:
 
    ```sh
-   sudo -u walldeck walldeck -c /etc/walldeck/walldeck.toml outpost-call <host> overview
-   sudo -u walldeck walldeck -c /etc/walldeck/walldeck.toml outpost-call <host> unit_status '{"unit": "nginx"}'
+   sudo -u garrix garrix -c /etc/garrix/garrix.toml outpost-call <host> overview
+   sudo -u garrix garrix -c /etc/garrix/garrix.toml outpost-call <host> unit_status '{"unit": "nginx"}'
    ```
 
-   (`sudo -u walldeck` because only that user can read the key.) The answer is one JSON
+   (`sudo -u garrix` because only that user can read the key.) The answer is one JSON
    object: `"ok": true` with the data, or `"ok": false` with why it was refused.
 
 ## Caretaker model
 
 The caretaker answers questions with a small model that runs on the Pi itself:
-`llama-server` (from llama.cpp) serving Qwen3.5-2B, as its own service, `walldeck-model`,
+`llama-server` (from llama.cpp) serving Qwen3.5-2B, as its own service, `garrix-model`,
 listening on `127.0.0.1:8081` only. The unit caps it at 3 GB of memory, a low CPU weight
-and 3 threads, so the kiosk and walldeck's checks win when the Pi is busy. If the model is
+and 3 threads, so the kiosk and Garrix's checks win when the Pi is busy. If the model is
 off, stopped or crashes, the wall keeps working; only the chat says the model is offline.
 
-**In this version the caretaker only looks.** It can read walldeck's state and ask the
+**In this version the caretaker only looks.** It can read Garrix's state and ask the
 outposts questions, and it changes nothing: no restarts, no cleanups. Answers are slow on a
 Pi 5 (an estimate, not measured: roughly 10 to 60 seconds, longer when it looks at several
 machines). Part 4 will add `install.sh --caretaker`; until then, set it up by hand.
 
 **Not verified yet:** the model's tool calling through llama.cpp's Qwen3.5 chat template
 (`--jinja`, and `enable_thinking: false` sent with each request) has not been tried on the
-real Pi. Please run the first `walldeck ask` below and report what happens.
+real Pi. Please run the first `garrix ask` below and report what happens.
 
 1. Get a `llama-server` binary for arm64 into `/usr/local/bin`. Either download the
    Linux arm64 build from the llama.cpp releases page (github.com/ggml-org/llama.cpp,
@@ -298,13 +298,13 @@ real Pi. Please run the first `walldeck ask` below and report what happens.
    binary can find them, for example in `/usr/local/lib` followed by `sudo ldconfig`.
 
 2. Put a Qwen3.5-2B GGUF (Q4_K_M quantization, about 1.5 GB) at
-   `/usr/local/share/walldeck-model/model.gguf`. Find the repository on Hugging Face yourself
+   `/usr/local/share/garrix-model/model.gguf`. Find the repository on Hugging Face yourself
    (search "Qwen3.5-2B GGUF"; check the file is Q4_K_M) and download it:
 
    ```sh
-   sudo mkdir -p /usr/local/share/walldeck-model
-   sudo curl -fL -o /usr/local/share/walldeck-model/model.gguf "<the file's download URL from Hugging Face>"
-   sudo chmod 644 /usr/local/share/walldeck-model/model.gguf
+   sudo mkdir -p /usr/local/share/garrix-model
+   sudo curl -fL -o /usr/local/share/garrix-model/model.gguf "<the file's download URL from Hugging Face>"
+   sudo chmod 644 /usr/local/share/garrix-model/model.gguf
    ```
 
    The file must be world-readable: the unit runs as a throwaway user (`DynamicUser`).
@@ -312,21 +312,21 @@ real Pi. Please run the first `walldeck ask` below and report what happens.
 3. Install and start the unit:
 
    ```sh
-   sudo cp deploy/walldeck-model.service /etc/systemd/system/
+   sudo cp deploy/garrix-model.service /etc/systemd/system/
    sudo systemctl daemon-reload
-   sudo systemctl enable --now walldeck-model
+   sudo systemctl enable --now garrix-model
    ```
 
 4. Check it. The first start loads the model, so give it a minute:
 
    ```sh
    curl -s http://127.0.0.1:8081/health
-   systemctl show walldeck-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
-   journalctl -u walldeck-model -n 30
+   systemctl show garrix-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
+   journalctl -u garrix-model -n 30
    ```
 
-5. Turn the chat on in `/etc/walldeck/walldeck.toml`, then
-   restart walldeck:
+5. Turn the chat on in `/etc/garrix/garrix.toml`, then
+   restart Garrix:
 
    ```toml
    [caretaker]
@@ -334,28 +334,28 @@ real Pi. Please run the first `walldeck ask` below and report what happens.
    ```
 
    ```sh
-   sudo systemctl restart walldeck
+   sudo systemctl restart garrix
    ```
 
 6. Ask it something (from the Pi, or use the "Ask the caretaker" card on the settings page):
 
    ```sh
-   WALLDECK_TOKEN=<the token from /etc/walldeck/env> walldeck ask "is anything wrong?"
+   GARRIX_TOKEN=<the token from /etc/garrix/env> garrix ask "is anything wrong?"
    ```
 
-   (It talks to `http://127.0.0.1:8080` unless you pass `--url` or set `WALLDECK_URL`.)
+   (It talks to `http://127.0.0.1:8080` unless you pass `--url` or set `GARRIX_URL`.)
    The answer streams to the terminal and the tools it used go to stderr.
 
 To turn it all off: set `enabled = false` (or remove the `[caretaker]` section) and restart
-walldeck, then `sudo systemctl disable --now walldeck-model`. To remove it completely, also
-delete `/etc/systemd/system/walldeck-model.service`, `/usr/local/share/walldeck-model` and
+Garrix, then `sudo systemctl disable --now garrix-model`. To remove it completely, also
+delete `/etc/systemd/system/garrix-model.service`, `/usr/local/share/garrix-model` and
 `/usr/local/bin/llama-server`.
 
 ## Caretaker incidents
 
-With the caretaker on (`[caretaker] enabled = true`), walldeck opens an incident when
+With the caretaker on (`[caretaker] enabled = true`), Garrix opens an incident when
 something gets worse: a host goes `warn` or `down`, or a new error group at level error or
-critical appears. For the first two minutes after walldeck starts it only learns what is
+critical appears. For the first two minutes after Garrix starts it only learns what is
 normal, so a problem that was already there does not open one.
 
 - Triggers for the same host within 60 seconds are one incident, and an open incident
@@ -367,7 +367,7 @@ normal, so a problem that was already there does not open one.
 - Incidents are looked into one at a time, in the order they opened. Each gets at most
   `max_steps` tool calls and `max_minutes` of model time, then the model must conclude.
   A chat question always gets the model before the next investigation step.
-- **Recommend-only in this version.** The model reads (walldeck's state, the outposts' read
+- **Recommend-only in this version.** The model reads (Garrix's state, the outposts' read
   tools) and ends with one of three outcomes: a suggestion for you, "nothing to do", or
   "needs you". It never changes anything; fixes come in part 4.
 - A host that is down is closed at once as "needs you": there is nothing to look at.
@@ -377,15 +377,15 @@ or needs-you incident, the number of routine "nothing to do" incidents (counted,
 listed), the daily summary line, and whether the model is up. When the panel is short of
 room, the rest becomes "+N more".
 
-On the command line (these talk to the running walldeck like `walldeck ask`; set
-`WALLDECK_TOKEN` as above):
+On the command line (these talk to the running Garrix like `garrix ask`; set
+`GARRIX_TOKEN` as above):
 
 ```sh
-walldeck incidents [--days N]      # the last 7 days by default
-walldeck recap                     # the last 5 closed incidents
-walldeck recap ID                  # one incident: what it found and every tool call it made
-walldeck recap --day               # the last 24 hours and what waits on you
-walldeck incident-done ID          # mark an incident dealt with; it leaves the panel
+garrix incidents [--days N]      # the last 7 days by default
+garrix recap                     # the last 5 closed incidents
+garrix recap ID                  # one incident: what it found and every tool call it made
+garrix recap --day               # the last 24 hours and what waits on you
+garrix incident-done ID          # mark an incident dealt with; it leaves the panel
 ```
 
 `daily_recap` (default `08:00`, in the Pi's local time) sets when the daily summary line
@@ -393,7 +393,7 @@ is written; a value that is not `HH:MM` is a config error, like any other bad se
 from what the model remembers; the model writes only the diagnosis and the suggestion
 (each at most 300 characters). Incident and tool-call records are kept 90 days.
 
-`walldeck serve --demo` shows all of this with no model and no machines: the caretaker is
+`garrix serve --demo` shows all of this with no model and no machines: the caretaker is
 on, one demo host has an outpost with canned answers, and a scripted model plays the same
 turns each time. About two minutes after start a new error appears on the web host; a
 minute later its incident closes with a suggestion ("Demo: ..." and a note that nothing was
@@ -406,19 +406,19 @@ For reference, or to do it by hand:
 
 | Where | What |
 | --- | --- |
-| `/usr/local/bin/walldeck` | the program |
-| `/etc/walldeck/walldeck.toml` | settings (the settings page writes this; `.bak` keeps the previous one) |
-| `/etc/walldeck/env` | secrets, mode 600: `WALLDECK_TOKEN`, optional `GITHUB_TOKEN`, `PANDASCORE_TOKEN` |
-| `/var/lib/walldeck/` | error history, team logos; home of the `walldeck` system user |
-| `/etc/systemd/system/walldeck.service` | the service (`deploy/walldeck.service`) |
-| `/usr/local/share/walldeck/` | example config and the `deploy/` scripts |
-| kiosk (`--kiosk`) | a `kiosk` user, `cage` + Chromium, `/usr/local/bin/walldeck-kiosk`, `/etc/pam.d/cage`, `walldeck-kiosk.service` |
+| `/usr/local/bin/garrix` | the program |
+| `/etc/garrix/garrix.toml` | settings (the settings page writes this; `.bak` keeps the previous one) |
+| `/etc/garrix/env` | secrets, mode 600: `GARRIX_TOKEN`, optional `GITHUB_TOKEN`, `PANDASCORE_TOKEN` |
+| `/var/lib/garrix/` | error history, team logos; home of the `garrix` system user |
+| `/etc/systemd/system/garrix.service` | the service (`deploy/garrix.service`) |
+| `/usr/local/share/garrix/` | example config and the `deploy/` scripts |
+| kiosk (`--kiosk`) | a `kiosk` user, `cage` + Chromium, `/usr/local/bin/garrix-kiosk`, `/etc/pam.d/cage`, `garrix-kiosk.service` |
 | journals (`--receive-journals`) | `systemd-journal-remote` over HTTP on port 19532 (`deploy/pi-journal-remote.sh`) |
-| outposts (`--outpost KEY`, on other machines) | `/usr/local/bin/walldeck`, the `walldeck-outpost` user and its `authorized_keys`, `/etc/sudoers.d/walldeck-outpost`, `/etc/walldeck-outpost/outpost.toml` (see "Caretaker outposts") |
+| outposts (`--outpost KEY`, on other machines) | `/usr/local/bin/garrix`, the `garrix-outpost` user and its `authorized_keys`, `/etc/sudoers.d/garrix-outpost`, `/etc/garrix-outpost/outpost.toml` (see "Caretaker outposts") |
 
-For SSH stats from other servers, give the `walldeck` user a key
-(`sudo -u walldeck ssh-keygen`, then copy `/var/lib/walldeck/.ssh/id_ed25519.pub` to
-each server). The page reloads itself when walldeck restarts, so an upgrade needs no
+For SSH stats from other servers, give the `garrix` user a key
+(`sudo -u garrix ssh-keygen`, then copy `/var/lib/garrix/.ssh/id_ed25519.pub` to
+each server). The page reloads itself when Garrix restarts, so an upgrade needs no
 touch on the TV.
 
 Releases: pushing a tag like `v0.1.0` builds x86_64 and arm64 binaries in GitHub Actions
@@ -426,8 +426,8 @@ Releases: pushing a tag like `v0.1.0` builds x86_64 and arm64 binaries in GitHub
 
 ## Code layout
 
-- `crates/walldeck-core`: config, checks, metrics, state, collectors. No HTTP or UI.
-- `crates/walldeck`: the binary, HTTP server and the page in `web/`.
+- `crates/garrix-core`: config, checks, metrics, state, collectors. No HTTP or UI.
+- `crates/garrix`: the binary, HTTP server and the page in `web/`.
 
 Parts are borrowed from labdeck (metrics snippet and parser, SSH runner,
 config watcher). Licensed GPL-3.0-or-later, like labdeck.

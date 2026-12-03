@@ -1,5 +1,7 @@
 # Caretaker part 3: follow-ups
 
+> Renamed 2026-12-03: walldeck is now Garrix. Read walldeck names here by the name map in docs/superpowers/plans/2026-12-03-garrix-rename.md.
+
 Collected from the final review of part 3 (incidents and recaps, recommend-only). Fixed before the
 merge: one item per host during a storm or while a host flaps (15-minute quiet time after an
 incident closes), the wall's full waiting count, the hourly refresh of the 24 h counts, and the
