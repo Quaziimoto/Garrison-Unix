@@ -17,6 +17,9 @@ pub const VERIFY_SECS: u64 = 60;
 /// The diagnosis when the model said `fixed` but no fix succeeded.
 pub const NO_FIX: &str = "said fixed, but no fix succeeded";
 
+/// Why a [`Check::Unknown`] did not hold.
+const UNKNOWN: &str = "could not tell what the fix changed";
+
 /// Most characters of a failed read kept in the diagnosis.
 const DETAIL_CHARS: usize = 200;
 
@@ -29,6 +32,9 @@ pub enum Check {
     JobRan { host: String, unit: String },
     /// After `vacuum_journal` or `clean_package_cache`: every disk is below `pct`.
     DiskBelow { host: String, pct: f32 },
+    /// A fix whose record does not say what it changed (its arguments were cut, or
+    /// it has no host). It never holds: Garrix does not call unchecked work fixed.
+    Unknown { tool: String },
 }
 
 impl Check {
@@ -38,6 +44,7 @@ impl Check {
             Check::UnitActive { host, unit } => format!("restart of {unit} on {host}"),
             Check::JobRan { host, unit } => format!("start of {unit} on {host}"),
             Check::DiskBelow { host, .. } => format!("disk cleanup on {host}"),
+            Check::Unknown { tool } => tool.clone(),
         }
     }
 
@@ -68,16 +75,18 @@ impl Check {
                     .collect();
                 format!("{} (limit {pct:.0}%)", over.join(", "))
             }
+            Check::Unknown { .. } => UNKNOWN.into(),
         }
     }
 
-    /// The read tool and its arguments.
-    fn read(&self) -> (&'static str, Value) {
+    /// The read tool and its arguments; none when there is nothing to read.
+    fn read(&self) -> Option<(&'static str, Value)> {
         match self {
             Check::UnitActive { host, unit } | Check::JobRan { host, unit } => {
-                ("unit_status", json!({"host": host, "unit": unit}))
+                Some(("unit_status", json!({"host": host, "unit": unit})))
             }
-            Check::DiskBelow { host, .. } => ("overview", json!({"host": host})),
+            Check::DiskBelow { host, .. } => Some(("overview", json!({"host": host}))),
+            Check::Unknown { .. } => None,
         }
     }
 }
@@ -90,24 +99,23 @@ fn unit_of(args: &str) -> Option<String> {
 }
 
 /// One check per distinct successful fix, in the order they were made. Failed fixes
-/// and reads give none; disk checks are one per host.
+/// and reads give none; disk checks are one per host. A successful fix whose record
+/// does not say what it changed gives [`Check::Unknown`], so it fails closed.
 pub fn checks(actions: &[Action], cfg: &Config) -> Vec<Check> {
     let mut out: Vec<Check> = Vec::new();
     for a in actions.iter().filter(|a| a.ok && is_fix_tool(&a.tool)) {
-        let Some(host) = a.host.clone() else {
-            continue;
-        };
-        let check = match a.tool.as_str() {
+        let check = a.host.clone().and_then(|host| match a.tool.as_str() {
             "restart_unit" => unit_of(&a.args).map(|unit| Check::UnitActive { host, unit }),
             "start_job" => unit_of(&a.args).map(|unit| Check::JobRan { host, unit }),
             _ => Some(Check::DiskBelow {
                 host,
                 pct: cfg.thresholds.disk_warn_pct,
             }),
-        };
-        if let Some(c) = check
-            && !out.contains(&c)
-        {
+        });
+        let c = check.unwrap_or_else(|| Check::Unknown {
+            tool: a.tool.clone(),
+        });
+        if !out.contains(&c) {
             out.push(c);
         }
     }
@@ -133,6 +141,7 @@ pub fn holds(check: &Check, data: &Value) -> bool {
         Check::DiskBelow { pct, .. } => data["disks"]
             .as_array()
             .is_some_and(|d| !d.is_empty() && d.iter().all(|m| below(m, *pct))),
+        Check::Unknown { .. } => false,
     }
 }
 
@@ -140,7 +149,13 @@ pub fn holds(check: &Check, data: &Value) -> bool {
 /// hold, or whose read fails, is the error.
 pub async fn verify(tools: &impl Toolbox, checks: &[Check]) -> Result<(), String> {
     for c in checks {
-        let (tool, args) = c.read();
+        let Some((tool, args)) = c.read() else {
+            return Err(format!(
+                "{} did not hold: {}",
+                c.what(),
+                c.detail(&Value::Null)
+            ));
+        };
         let out = tools.call(tool, &args.to_string()).await;
         if !out.ok {
             return Err(format!(
@@ -294,6 +309,45 @@ mod tests {
         assert!(!holds(&disk, &disks(&[json!(40), Value::Null])));
         assert!(!holds(&disk, &disks(&[])));
         assert!(!holds(&disk, &json!({})));
+    }
+
+    #[tokio::test]
+    async fn a_fix_that_cannot_be_checked_fails_closed() {
+        // the args were cut at 300 characters: no longer JSON, so no unit
+        let mut cut = action("restart_unit", "nas", json!({}), true);
+        cut.args = format!("{{\"host\":\"nas\",\"unit\":\"{}", "x".repeat(290));
+        let mut no_host = action("vacuum_journal", "nas", json!({"host": "nas"}), true);
+        no_host.host = None;
+        let found = checks(&[cut.clone(), no_host], &cfg());
+        assert_eq!(
+            found,
+            vec![
+                Check::Unknown {
+                    tool: "restart_unit".into()
+                },
+                Check::Unknown {
+                    tool: "vacuum_journal".into()
+                },
+            ]
+        );
+        assert!(!holds(&found[0], &json!({"ActiveState": "active"})));
+        let t = reads(vec![]);
+        let r = verify(&t, &found).await;
+        assert_eq!(
+            r,
+            Err("restart_unit did not hold: could not tell what the fix changed".into())
+        );
+        assert!(t.seen.lock().unwrap().is_empty(), "nothing to read");
+        let c = settle(concl(Outcome::Fixed), true, Some(r));
+        assert_eq!(c.outcome, Outcome::NeedsYou);
+        assert_eq!(
+            c.diagnosis,
+            "the fix did not hold: restart_unit did not hold: could not tell what the fix changed"
+        );
+        // only the failed fix: still nothing to check
+        let mut failed = cut;
+        failed.ok = false;
+        assert!(checks(&[failed], &cfg()).is_empty());
     }
 
     fn concl(outcome: Outcome) -> Conclusion {
