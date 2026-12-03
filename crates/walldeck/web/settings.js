@@ -276,6 +276,18 @@ function newsSection() {
   ]);
 }
 
+function caretakerSection() {
+  return section("Caretaker", "A local model that looks into trouble on its own and tells you what it found. It only reads; it never fixes anything.", () => {
+    const ct = draft.caretaker;
+    return [
+      el("div", { class: "grid" },
+        el("div", {}, checkbox("Turn the caretaker on", ct.enabled, (v) => (ct.enabled = v))),
+        field("Daily summary at", text(ct.daily_recap, (v) => (ct.daily_recap = v), { placeholder: "08:00" }),
+          "Local time, 24-hour HH:MM.")),
+    ];
+  });
+}
+
 function housekeepingSection() {
   const dm = draft.deadman;
   const b = draft.backup;
@@ -329,7 +341,7 @@ function notice(kind, title, items) {
 }
 
 function render() {
-  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), newsSection(), housekeepingSection(), advancedSection());
+  $("form").replaceChildren(displaySection(), serversSection(), errorsSection(), sportsSection(), githubSection(), newsSection(), caretakerSection(), housekeepingSection(), advancedSection());
   changed();
 }
 
@@ -349,7 +361,7 @@ async function load() {
 }
 
 function cleaned() {
-  const out = structuredClone(draft);
+  const out = SM.withCaretaker(structuredClone(draft), draft.caretaker);
   out.host = out.host.map(SM.cleanHost);
   out.checkin = out.checkin.map((j) => ({ ...j, name: j.name.trim(), host: j.host ? String(j.host).trim() || null : null }));
   out.github.repo = out.github.repo.map((r) => ({ name: r.name.trim(), branch: r.branch ? r.branch.trim() || null : null }));

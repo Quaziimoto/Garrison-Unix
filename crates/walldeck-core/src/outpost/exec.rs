@@ -73,16 +73,20 @@ async fn read_capped<R: AsyncRead + Unpin>(mut r: R, buf: &mut Vec<u8>, truncate
 
 impl Exec for SystemExec {
     async fn run(&self, program: &str, args: &[String], timeout: Duration) -> io::Result<Output> {
-        let mut child = Command::new(program)
-            .args(args)
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .env_clear()
             .env("PATH", SYSTEM_PATH)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
+            .kill_on_drop(true);
+        // its own process group, so a timeout can kill whatever it started too
+        cmd.process_group(0);
+        let mut child = cmd.spawn()?;
+        // the group's id; kept, because `id()` is gone once the leader is reaped
+        let pgid = child.id();
         let out = child.stdout.take().expect("stdout is piped");
         let err = child.stderr.take().expect("stderr is piped");
         let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
@@ -101,6 +105,12 @@ impl Exec for SystemExec {
         let (code, timed_out) = match finished {
             Ok(status) => (status?.code().unwrap_or(-1), false),
             Err(_) => {
+                // 0 or 1 would make this kill(0) (our own group) or kill(-1) (every process)
+                if let Some(pgid) = pgid.and_then(|p| i32::try_from(p).ok()).filter(|&p| p > 1) {
+                    // SAFETY: kill(2) takes no pointers; a negative pid names the group.
+                    unsafe { libc::kill(-pgid, libc::SIGKILL) };
+                }
+                // kills the leader if the group signal missed it, and reaps it
                 let _ = child.kill().await;
                 (-1, true)
             }
@@ -206,6 +216,39 @@ mod tests {
             .unwrap();
         assert!(out.timed_out);
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_the_process_group() {
+        let pgrep = |pattern: &str| {
+            std::process::Command::new("pgrep")
+                .args(["-f", pattern])
+                .stdout(Stdio::null())
+                .status()
+        };
+        if pgrep("walldeck-outpost-no-such-process").is_err() {
+            eprintln!("pgrep is missing; skipping timeout_kills_the_process_group");
+            return;
+        }
+        // a sleep length no other process uses, so pgrep finds only ours
+        let marker = format!("sleep 30.{}", std::process::id());
+        let script = format!("{marker} & {marker}");
+        let out = SystemExec
+            .run("sh", &["-c".into(), script], Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert!(out.timed_out);
+        // SIGKILL is delivered at once, but give the kernel a moment to tear down
+        let mut left = true;
+        for _ in 0..20 {
+            left = pgrep(&marker).unwrap().success();
+            if !left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!left, "a process of the timed-out group is still running");
     }
 
     #[tokio::test]

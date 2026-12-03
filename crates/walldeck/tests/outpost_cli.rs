@@ -75,6 +75,47 @@ fn garbage_and_huge_input_still_get_one_json_line() {
     }
 }
 
+#[test]
+fn outpost_gives_up_on_silent_stdin() {
+    let dir = tmp("silent");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_walldeck"))
+        .arg("outpost")
+        .env("WALLDECK_OUTPOST_POLICY", dir.join("outpost.toml"))
+        .env("WALLDECK_OUTPOST_LEDGER", dir.join("ledger.json"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // held open and never written
+    let stdin = child.stdin.take().unwrap();
+    let started = std::time::Instant::now();
+    let deadline = std::time::Duration::from_secs(12);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if started.elapsed() > deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("still waiting for stdin after {deadline:?}");
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "exit {:?}", out.status);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "exactly one line: {text:?}");
+    let r: Response = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text:?}"));
+    assert!(!r.ok);
+    let err = r.error.expect("an error");
+    assert!(err.contains("no request within 10 s"), "{err}");
+}
+
 /// As root the outpost ignores the env overrides and uses the real policy and
 /// ledger, so a fix request here would really run: tests that send one skip.
 fn running_as_root(test: &str) -> bool {

@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use tokio::task::JoinHandle;
 
 /// The running collector tasks; dropping it stops them.
-pub struct Collectors(Vec<JoinHandle<()>>);
+pub struct Collectors(pub(crate) Vec<JoinHandle<()>>);
 
 impl Drop for Collectors {
     fn drop(&mut self) {
@@ -116,6 +116,11 @@ fn stamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
 
 /// Run collectors and reload them whenever `path` changes. Never returns.
 pub async fn run(hub: Arc<Hub>, path: PathBuf) {
+    // one caretaker for the whole run: it follows `[caretaker] enabled` itself, so a
+    // reload never interrupts it (demo mode starts its own in `demo::run`)
+    let _caretaker = Collectors(vec![tokio::spawn(
+        crate::caretaker::runner::follow_caretaker(hub.clone()),
+    )]);
     let mut collectors = start(&hub);
     let mut watcher = Watcher::new(path);
     let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -155,6 +160,26 @@ pub(crate) mod tests {
         assert!(w.poll().is_none());
         std::fs::write(&p, "[[host]]\nnam = \"a\"\n").unwrap();
         assert!(w.poll().unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn start_leaves_incidents_to_the_runner() {
+        use crate::caretaker::records::IncidentState;
+        let hub = Hub::new(Config::default(), true);
+        let id = {
+            let mut st = hub.store();
+            let id = st.open_incident("nas", "nas is warn: x", 10).unwrap();
+            st.start_incident(id, 11).unwrap();
+            id
+        };
+        let c = start(&hub);
+        let inc = hub.store().incident(id).unwrap().unwrap();
+        assert_eq!(
+            inc.state,
+            IncidentState::Running,
+            "only the runner closes incidents"
+        );
+        drop(c);
     }
 
     pub(crate) async fn wait_for(hub: &Hub, what: &str, ok: impl Fn(&State) -> bool) -> State {

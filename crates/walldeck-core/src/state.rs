@@ -250,6 +250,40 @@ pub struct State {
     pub sports: Vec<crate::sports::TeamView>,
     pub github: crate::github::GithubView,
     pub news: crate::news::NewsView,
+    pub caretaker: CaretakerView,
+}
+
+/// What the wall shows of the caretaker's background work.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct CaretakerView {
+    /// `[caretaker] enabled`.
+    pub enabled: bool,
+    /// Whether the model answered its last health check; `None` before the first.
+    pub model_ok: Option<bool>,
+    /// The host being looked into right now.
+    pub investigating: Option<String>,
+    /// Suggestions and requests not yet marked done, newest first, at most 5.
+    pub waiting: Vec<IncidentLine>,
+    /// How many are waiting in all; `waiting` lists only the newest.
+    pub waiting_total: u64,
+    /// Recent suggestions and requests not in `waiting`, newest first, at most 5.
+    pub recent: Vec<IncidentLine>,
+    /// Incidents closed with nothing to do in the last 24 h.
+    pub quiet_24h: u64,
+    /// The last daily summary.
+    pub daily: Option<String>,
+}
+
+/// One incident on the wall.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct IncidentLine {
+    pub id: i64,
+    pub host: String,
+    pub outcome: String,
+    /// When it closed (unix seconds).
+    pub at: u64,
+    /// The recap's first line, at most 160 characters.
+    pub line: String,
 }
 
 /// The error groups the wall shows: new ones that repeated in the last 24 h.
@@ -279,6 +313,7 @@ impl State {
             sports: Vec::new(),
             github: Default::default(),
             news: Default::default(),
+            caretaker: CaretakerView::default(),
         };
         s.apply_config(cfg);
         s
@@ -418,6 +453,7 @@ impl State {
         self.display = cfg.display.clone();
         self.thresholds = cfg.thresholds.clone();
         self.down_after = cfg.intervals.down_after;
+        self.caretaker.enabled = cfg.caretaker.enabled;
         self.config_error = None;
         self.refresh(cfg);
     }
@@ -570,5 +606,18 @@ mod tests {
         s.apply_config(&cfg2);
         assert_eq!(s.hosts.len(), 1);
         assert_eq!(s.hosts[0].failed_rounds, 2);
+    }
+
+    #[test]
+    fn caretaker_view_follows_enabled() {
+        let on: Config = toml::from_str("[caretaker]\nenabled = true\n").unwrap();
+        let mut s = State::new(&on, false);
+        assert!(s.caretaker.enabled);
+        assert_eq!(s.caretaker.model_ok, None);
+        assert!(s.caretaker.waiting.is_empty());
+        s.caretaker.model_ok = Some(true);
+        s.apply_config(&Config::default());
+        assert!(!s.caretaker.enabled);
+        assert_eq!(s.caretaker.model_ok, Some(true), "the rest is kept");
     }
 }

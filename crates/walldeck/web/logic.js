@@ -5,7 +5,7 @@
   const WORD = { ok: "OK", warn: "WARN", down: "DOWN", unknown: "CHECKING" };
 
   /** Panels the page knows how to draw; later phases add to this. */
-  const IMPLEMENTED = ["servers", "errors", "sports", "github", "news"];
+  const IMPLEMENTED = ["servers", "errors", "caretaker", "sports", "github", "news"];
 
   /** Error rows that fit the panel; the rest are counted as "+N more". */
   const MAX_ERROR_ROWS = 6;
@@ -123,26 +123,34 @@
    */
   function layout(panels, serversWidth = 63) {
     const has = (p) => panels.includes(p);
-    const right = ["errors", "sports"].filter(has);
+    // errors and the caretaker share a column whenever the servers sit beside them
+    const caretakerUnderErrors = has("servers") && has("errors") && has("caretaker");
+    const right = ["errors", "caretaker", "sports"].filter(has);
     let bottom = ["github", "news"].filter(has);
 
     // Servers beside both a right-hand panel and both bottom panels don't fit 1080 rows:
     // three columns instead, servers full height, then errors over GitHub, sports over news.
     if (has("servers") && right.length && bottom.length === 2) {
-      const mid = has("errors") ? "errors" : "github";
+      const stacked = has("errors") && has("caretaker");
+      const mid = has("errors") ? "errors" : has("caretaker") ? "caretaker" : "github";
       const far = has("sports") ? "sports" : "news";
       const serversShare = Math.max(30, serversWidth - 20);
       const rest = (100 - serversShare) / 2;
+      // errors over the caretaker over GitHub in the middle; sports (or news) spans the two top rows
+      const areas = stacked
+        ? `"servers errors ${far}" "servers caretaker ${far}" "servers github news"`
+        : `"servers ${mid} ${far}" "servers github news"`;
       return {
-        areas: `"servers ${mid} ${far}" "servers github news"`,
+        areas,
         columns: `${serversShare}fr ${rest}fr ${rest}fr`,
         // the top row fits errors and sports (sports needs its whole card and team list),
         // up to 60%; GitHub and news share what's left
-        rows: "fit-content(60%) 1fr",
-        shown: ["servers", ...new Set([mid, far, "github", "news"])],
+        rows: stacked ? "fit-content(36%) fit-content(34%) 1fr" : "fit-content(60%) 1fr",
+        shown: ["servers", ...new Set([mid, ...(stacked ? ["caretaker"] : []), far, "github", "news"])],
         serversShareRow: true,
         githubUnderServers: false,
         threeColumns: true,
+        caretakerUnderErrors,
       };
     }
 
@@ -169,7 +177,7 @@
       cols = Math.max(bottom.length, 1);
     }
     if (bottom.length) rows.push([bottom.length === cols ? bottom : Array(cols).fill(bottom[0]), rows.length ? "0.55fr" : "1fr"]);
-    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false, githubUnderServers: false, threeColumns: false };
+    if (!rows.length) return { areas: "", columns: "1fr", rows: "1fr", shown: [], serversShareRow: false, githubUnderServers: false, threeColumns: false, caretakerUnderErrors: false };
 
     return {
       areas: rows.map(([cells]) => `"${cells.join(" ")}"`).join(" "),
@@ -181,6 +189,7 @@
       // a panel sits under the servers, so their tiles need to be compact sooner
       githubUnderServers,
       threeColumns: false,
+      caretakerUnderErrors,
     };
   }
 
@@ -286,6 +295,75 @@
       footer = { warn: true, text: `${j.name} journal: ${j.error || (j.last_ok ? `no data since ${fmtClock(j.last_ok)}` : "not started")}` };
     } else footer = { warn: false, text: `Watching ${journals.map((j) => j.name).join(" and ")} journal${journals.length > 1 ? "s" : ""}` };
     return { rows, more, count: view.active_count, footer, stale: journals.length > 0 && broken.length === journals.length };
+  }
+
+  /** Panels to draw: the ones the page knows, and the caretaker only while it's switched on. */
+  function visiblePanels(state) {
+    const on = !!(state.caretaker && state.caretaker.enabled);
+    return state.display.panels.filter((p) => IMPLEMENTED.includes(p) && (p !== "caretaker" || on));
+  }
+
+  const OUTCOME_WORD = { needs_you: "needs you", recommend: "suggestion", no_action: "nothing to do" };
+  const OUTCOME_TAG = { needs_you: "needs you", recommend: "suggestion" };
+
+  /** A recap's first line is "{host}: {word} — {diagnosis}"; the row shows host and tag itself. */
+  function diagnosisOf(i) {
+    const prefix = `${i.host}: ${OUTCOME_WORD[i.outcome] || ""} — `;
+    return OUTCOME_WORD[i.outcome] && i.line.startsWith(prefix) ? i.line.slice(prefix.length) : i.line;
+  }
+
+  /** How many error rows fit: beside sports or over the caretaker there's room for two. */
+  function errorRowsFor(lay, state) {
+    const beside = (!lay.threeColumns && lay.shown.includes("sports") && (state.sports || []).length > 0) || lay.caretakerUnderErrors;
+    return { compact: beside, rows: beside ? 2 : MAX_ERROR_ROWS };
+  }
+
+  /** The caretaker panel: what waits for a person, what was handled, and the quiet count. */
+  function caretakerModel(state, now, maxRows = Infinity) {
+    const c = state.caretaker;
+    if (!c || !c.enabled) {
+      return { show: false, offline: false, waiting: [], recent: [], more: 0, quiet: "", daily: null, investigating: null };
+    }
+    const row = (i) => ({
+      id: i.id,
+      host: i.host,
+      line: diagnosisOf(i),
+      when: fmtAgo(now - i.at),
+      outcome: i.outcome,
+      tag: OUTCOME_TAG[i.outcome] || "",
+    });
+    const allWaiting = (c.waiting || []).map(row);
+    const seen = new Set(allWaiting.map((r) => r.id));
+    const allRecent = (c.recent || []).filter((i) => !seen.has(i.id)).map(row);
+    // waiting rows come first; recent ones fill what's left
+    const waiting = allWaiting.slice(0, maxRows);
+    const recent = allRecent.slice(0, Math.max(0, maxRows - waiting.length));
+    // "more" counts only what waits on a person, including what the server didn't send
+    const waitingTotal = Math.max(c.waiting_total || 0, allWaiting.length);
+    const more = waitingTotal - waiting.length;
+    const n = c.quiet_24h || 0;
+    return {
+      show: true,
+      offline: c.model_ok === false,
+      waiting,
+      recent,
+      more,
+      quiet: n > 0 ? `${plural(n, "routine check")}, nothing to do` : "",
+      daily: c.daily || null,
+      investigating: c.investigating || null,
+    };
+  }
+
+  /**
+   * Header aside and footer lines for the caretaker panel. Stacked under errors there is
+   * room for one footer line and no "+N more" row, so those fold into the aside and one footer.
+   */
+  function caretakerView(m, compact) {
+    const status = m.investigating ? `looking at ${m.investigating}…` : m.offline ? "model offline" : "";
+    const more = compact && m.more ? `+${m.more} more waiting` : "";
+    const aside = { text: [status, more].filter(Boolean).join(" · "), warn: !m.investigating && m.offline };
+    const lines = [m.quiet, m.daily].filter(Boolean);
+    return { compact, aside, footers: compact ? (lines.length ? [lines.join(" · ")] : []) : lines };
   }
 
   /** Ids that weren't there last time: these pulse once. Nothing pulses on the first load. */
@@ -411,6 +489,8 @@
         when: top ? fmtAgo(now - top.updated_at) : "",
       };
     });
+    // failing first: when the panel is short of room, the rows that don't fit are the calm ones
+    rows.sort((a, b) => (b.state === "failing") - (a.state === "failing"));
     // one line, counts first, so the repos above keep the room
     const parts = [];
     const rr = gh.review_requested;
@@ -505,7 +585,7 @@
   const api = {
     WORD, IMPLEMENTED, OFFLINE_AFTER_MS,
     fmtAgo, fmtDuration, fmtMs, fmtUptime, fmtClock, setClock, timeOf, isStale, summary,
-    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, freshIds, MAX_ERROR_ROWS,
+    gridColumns, tileDensity, layout, tileModel, banner, sparkPath, errorsModel, errorRowsFor, caretakerView, visiblePanels, caretakerModel, freshIds, MAX_ERROR_ROWS,
     fmtWhen, countdown, teamLine, featured, sportsModel, githubModel, newsModel,
     pixelShift, reloadDue, housekeeping,
   };

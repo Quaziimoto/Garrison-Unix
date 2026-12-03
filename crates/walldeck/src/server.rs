@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! HTTP: the JSON API, live updates over Server-Sent Events, and the TV page.
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::rejection::{BytesRejection, FailedToBufferBody, JsonRejection};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -16,12 +17,15 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use walldeck_core::caretaker::agent::{ChatEvent, Limits, run_chat};
-use walldeck_core::caretaker::model::{LlamaModel, Message};
+use walldeck_core::caretaker::model::Message;
 use walldeck_core::caretaker::prompt::system_message;
+use walldeck_core::caretaker::records::ActionMode;
+use walldeck_core::caretaker::runner::daily_text;
+use walldeck_core::caretaker::scripted::model_for;
 use walldeck_core::caretaker::toolbox::{HubToolbox, schemas};
 use walldeck_core::errors::store::GroupState;
 use walldeck_core::errors::{ErrorEvent, Level};
-use walldeck_core::hub::{CheckinError, Hub};
+use walldeck_core::hub::{CARETAKER_DAYS, CheckinError, Hub, incident_line};
 use walldeck_core::state::now_unix;
 
 #[derive(Clone)]
@@ -111,7 +115,14 @@ pub fn router(app: App) -> Router {
         .route("/api/errors/{id}/{action}", post(error_action))
         .route("/api/ingest", post(ingest))
         .route("/api/checkin/{name}", post(checkin))
-        .route("/api/caretaker/ask", post(ask))
+        .route(
+            "/api/caretaker/ask",
+            post(ask).layer(DefaultBodyLimit::max(ASK_BODY_LIMIT)),
+        )
+        .route("/api/caretaker/incidents", get(incidents))
+        .route("/api/caretaker/incidents/{id}", get(incident_detail))
+        .route("/api/caretaker/incidents/{id}/done", post(incident_done))
+        .route("/api/caretaker/summary", get(summary))
         .with_state(app)
 }
 
@@ -264,6 +275,107 @@ async fn error_action(
 }
 
 #[derive(Deserialize)]
+struct IncidentsQuery {
+    days: Option<u64>,
+    limit: Option<usize>,
+}
+
+fn store_failed(e: impl std::fmt::Display) -> Response {
+    tracing::error!("caretaker records: {e}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "could not read the caretaker's records\n",
+    )
+        .into_response()
+}
+
+async fn incidents(State(app): State<App>, Query(q): Query<IncidentsQuery>) -> Response {
+    let days = q.days.unwrap_or(7);
+    if !(1..=90).contains(&days) {
+        return bad("days must be between 1 and 90");
+    }
+    let limit = q.limit.unwrap_or(50);
+    if limit > 500 {
+        return bad("limit must be at most 500");
+    }
+    let since = now_unix().saturating_sub(days * 86400);
+    let found = app.hub.store().incidents(since, limit);
+    match found {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => store_failed(e),
+    }
+}
+
+async fn incident_detail(State(app): State<App>, Path(id): Path<i64>) -> Response {
+    let found = {
+        let st = app.hub.store();
+        st.incident(id)
+            .and_then(|i| st.actions_for(id).map(|a| (i, a)))
+    };
+    match found {
+        Ok((Some(incident), actions)) => {
+            Json(serde_json::json!({ "incident": incident, "actions": actions })).into_response()
+        }
+        Ok((None, _)) => (StatusCode::NOT_FOUND, "no such incident\n").into_response(),
+        Err(e) => store_failed(e),
+    }
+}
+
+async fn incident_done(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    if let Err(r) = authorize(&app, peer, &headers) {
+        return r;
+    }
+    let result = {
+        let mut st = app.hub.store();
+        match st.incident(id) {
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => st.mark_done(id, now_unix()).map(Some),
+            Err(e) => Err(e),
+        }
+    };
+    match result {
+        Ok(None) => (StatusCode::NOT_FOUND, "no such incident\n").into_response(),
+        Ok(Some(false)) => (
+            StatusCode::CONFLICT,
+            "that incident is still open or already done\n",
+        )
+            .into_response(),
+        Ok(Some(true)) => {
+            app.hub.refresh_caretaker();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => store_failed(e),
+    }
+}
+
+async fn summary(State(app): State<App>) -> Response {
+    let now = now_unix();
+    let read = {
+        let st = app.hub.store();
+        st.outcome_counts(now.saturating_sub(86400)).and_then(|c| {
+            st.waiting_on_owner(now.saturating_sub(CARETAKER_DAYS * 86400))
+                .map(|w| (c, w))
+        })
+    };
+    match read {
+        Ok((counts, waiting)) => {
+            let lines: Vec<_> = waiting.iter().map(incident_line).collect();
+            Json(serde_json::json!({
+                "text": daily_text(&counts, lines.len()),
+                "waiting": lines,
+            }))
+            .into_response()
+        }
+        Err(e) => store_failed(e),
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IngestBody {
     host: String,
@@ -359,6 +471,8 @@ async fn checkin(
 pub const ASK_MAX_MESSAGES: usize = 12;
 /// The longest one message may be, in characters.
 pub const ASK_MAX_CHARS: usize = 4000;
+/// Most bytes of an ask request body.
+const ASK_BODY_LIMIT: usize = 256 * 1024;
 const CARETAKER_OFF: &str = "the caretaker is off ([caretaker] enabled = false)";
 const CARETAKER_BUSY: &str = "the caretaker is busy, try again in a minute";
 
@@ -416,7 +530,7 @@ async fn ask(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Json<AskBody>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<AskBody>, JsonRejection>,
 ) -> Response {
     if let Err(r) = authorize(&app, peer, &headers) {
         return r;
@@ -430,6 +544,11 @@ async fn ask(
             Ok(h) => h,
             Err(rule) => return bad(rule),
         },
+        Err(JsonRejection::BytesRejection(BytesRejection::FailedToBufferBody(
+            FailedToBufferBody::LengthLimitError(_),
+        ))) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "the request is too large\n").into_response();
+        }
         Err(e) => {
             return bad(format!(
                 "expected JSON {{messages: [{{role, content}}]}}: {e}"
@@ -437,8 +556,11 @@ async fn ask(
         }
     };
     let gate = app.hub.model_gate();
-    let Ok(Ok(permit)) = tokio::time::timeout(app.hub.model_wait(), gate.acquire_owned()).await
-    else {
+    // while this waits, background investigations leave the model to the chat
+    let waiting = app.hub.foreground();
+    let got = tokio::time::timeout(app.hub.model_wait(), gate.acquire_owned()).await;
+    drop(waiting);
+    let Ok(Ok(permit)) = got else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{CARETAKER_BUSY}\n"),
@@ -450,8 +572,8 @@ async fn ask(
     tokio::spawn(async move {
         // held until the chat ends, including when the client leaves
         let _permit = permit;
-        let model = LlamaModel::new(&cfg.caretaker.model_url);
-        let tools = HubToolbox::new(hub);
+        let model = model_for(&hub);
+        let tools = HubToolbox::for_hub(hub).logging(ActionMode::Chat, None);
         run_chat(
             &model,
             &tools,

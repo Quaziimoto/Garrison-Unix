@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use walldeck::client::parse_sse;
 use walldeck::server::{App, router};
+use walldeck_core::caretaker::records::{ActionMode, NewAction, Outcome};
 use walldeck_core::config::Config;
 use walldeck_core::hub::Hub;
 
@@ -21,6 +22,8 @@ enum Mode {
     Hi,
     /// One chunk "H", then nothing, forever.
     Stall,
+    /// Calls `homelab_status` on the first request, then answers "Hi".
+    Tool,
 }
 
 #[derive(Clone)]
@@ -48,7 +51,7 @@ fn chunk(text: &str) -> String {
 }
 
 async fn completions(State(f): State<Fake>) -> Response {
-    f.hits.fetch_add(1, Ordering::SeqCst);
+    let n = f.hits.fetch_add(1, Ordering::SeqCst);
     tokio::time::sleep(f.delay).await;
     let guard = Guard(f.closed.clone());
     let parts: Vec<String> = match f.mode {
@@ -59,6 +62,22 @@ async fn completions(State(f): State<Fake>) -> Response {
             "data: [DONE]\n\n".into(),
         ],
         Mode::Stall => vec![chunk("H")],
+        Mode::Tool if n == 0 => vec![
+            format!(
+                "data: {}\n\n",
+                serde_json::json!({ "choices": [{ "delta": { "tool_calls": [{
+                    "index": 0, "id": "c1",
+                    "function": { "name": "homelab_status", "arguments": "{}" }
+                }] } }] })
+            ),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".into(),
+            "data: [DONE]\n\n".into(),
+        ],
+        Mode::Tool => vec![
+            chunk("Hi"),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".into(),
+            "data: [DONE]\n\n".into(),
+        ],
     };
     let stall = matches!(f.mode, Mode::Stall);
     let body = futures_util::stream::iter(parts)
@@ -298,4 +317,204 @@ async fn client_disconnect_releases_gate() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn ask_body_over_256k_is_413() {
+    let (url, f) = fake(Mode::Hi, Duration::ZERO).await;
+    let base = serve(hub(true, &url), Some("t")).await;
+    let r = reqwest::Client::new()
+        .post(format!("{base}/api/caretaker/ask"))
+        .bearer_auth("t")
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"messages":[{{"role":"user","content":"{}"}}]}}"#,
+            "x".repeat(300 * 1024)
+        ))
+        .send()
+        .await
+        .unwrap();
+    let st = r.status();
+    assert_eq!(st, 413, "{}", r.text().await.unwrap());
+    assert_eq!(f.hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ask_logs_tool_calls_as_chat() {
+    let (url, _f) = fake(Mode::Tool, Duration::ZERO).await;
+    let h = hub(true, &url);
+    let base = serve(h.clone(), None).await;
+    let evs = events(post_ask(&base, &ask_body("how are things?")).await).await;
+    let names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["tool", "text", "done"], "{evs:?}");
+    let acts = h.store().chat_actions(0, 10).unwrap();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!(acts[0].tool, "homelab_status");
+    assert_eq!(
+        acts[0].mode,
+        walldeck_core::caretaker::records::ActionMode::Chat
+    );
+    assert_eq!(acts[0].incident, None);
+    assert!(acts[0].ok);
+}
+
+/// Opens and closes an incident `ago` seconds back; returns its id.
+fn seed(hub: &Hub, host: &str, ago: u64, outcome: Outcome, recap: &str) -> i64 {
+    let now = walldeck_core::state::now_unix();
+    let mut st = hub.store();
+    let id = st.open_incident(host, "t", now - ago).unwrap();
+    st.close_incident(id, now - ago + 1, outcome, "d", Some("s"), recap)
+        .unwrap();
+    id
+}
+
+async fn get_json(url: String) -> (u16, serde_json::Value) {
+    let r = reqwest::get(url).await.unwrap();
+    let status = r.status().as_u16();
+    (status, r.json().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn incidents_list_and_detail() {
+    let h = hub(false, "http://127.0.0.1:1");
+    let a = seed(&h, "pi", 3600, Outcome::Recommend, "pi: first");
+    let b = seed(&h, "nas", 60, Outcome::NeedsYou, "nas: second");
+    {
+        let mut st = h.store();
+        st.log_action(&NewAction {
+            incident: Some(a),
+            at: walldeck_core::state::now_unix() - 3500,
+            mode: ActionMode::Auto,
+            tool: "unit_status",
+            host: Some("pi"),
+            args: "{}",
+            ok: true,
+            result: "fine",
+        })
+        .unwrap();
+    }
+    let base = serve(h, None).await;
+    let (st, v) = get_json(format!("{base}/api/caretaker/incidents?days=7&limit=50")).await;
+    assert_eq!(st, 200);
+    let ids: Vec<i64> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [b, a], "newest first");
+    let (st, v) = get_json(format!("{base}/api/caretaker/incidents/{a}")).await;
+    assert_eq!(st, 200);
+    assert_eq!(v["incident"]["host"], "pi");
+    assert_eq!(v["actions"][0]["tool"], "unit_status");
+    for q in ["days=0", "days=91", "limit=501"] {
+        let r = reqwest::get(format!("{base}/api/caretaker/incidents?{q}"))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400, "{q}");
+        assert!(r.text().await.unwrap().contains("must be"), "{q}");
+    }
+}
+
+#[tokio::test]
+async fn incident_unknown_is_404() {
+    let base = serve(hub(false, "http://127.0.0.1:1"), None).await;
+    let r = reqwest::get(format!("{base}/api/caretaker/incidents/99"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert_eq!(r.text().await.unwrap().trim(), "no such incident");
+    let r = reqwest::Client::new()
+        .post(format!("{base}/api/caretaker/incidents/99/done"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+}
+
+#[tokio::test]
+async fn incident_done_needs_token() {
+    let h = hub(false, "http://127.0.0.1:1");
+    let id = seed(&h, "pi", 600, Outcome::Recommend, "pi: x");
+    let open = h.store().open_incident("nas", "t", 1).unwrap();
+    let base = serve(h.clone(), Some("t")).await;
+    let c = reqwest::Client::new();
+    let url = format!("{base}/api/caretaker/incidents/{id}/done");
+    h.refresh_caretaker();
+    assert!(h.snapshot().caretaker.waiting.iter().any(|w| w.id == id));
+    assert_eq!(c.post(&url).send().await.unwrap().status(), 401);
+    let (_, v) = get_json(format!("{base}/api/caretaker/summary")).await;
+    assert_eq!(v["waiting"][0]["id"], id);
+    assert_eq!(
+        c.post(&url).bearer_auth("t").send().await.unwrap().status(),
+        204
+    );
+    assert!(
+        !h.snapshot().caretaker.waiting.iter().any(|w| w.id == id),
+        "the view was refreshed"
+    );
+    let (_, v) = get_json(format!("{base}/api/caretaker/summary")).await;
+    assert!(v["waiting"].as_array().unwrap().is_empty());
+    let again = c.post(&url).bearer_auth("t").send().await.unwrap();
+    assert_eq!(again.status(), 409);
+    assert_eq!(
+        again.text().await.unwrap().trim(),
+        "that incident is still open or already done"
+    );
+    let r = c
+        .post(format!("{base}/api/caretaker/incidents/{open}/done"))
+        .bearer_auth("t")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+}
+
+#[tokio::test]
+async fn summary_counts_last_day() {
+    let h = hub(false, "http://127.0.0.1:1");
+    seed(&h, "pi", 600, Outcome::NoAction, "pi: quiet");
+    seed(&h, "pi", 900, Outcome::Recommend, "pi: look");
+    seed(&h, "pi", 3 * 86400, Outcome::NoAction, "pi: old");
+    let base = serve(h, None).await;
+    let (st, v) = get_json(format!("{base}/api/caretaker/summary")).await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        v["text"],
+        "Last 24 h: 2 looked at: 1 suggestion, 1 nothing to do. 1 still waiting on you."
+    );
+    assert_eq!(v["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(v["waiting"][0]["line"], "pi: look");
+}
+
+#[tokio::test]
+async fn demo_ask_streams_scripted_answer() {
+    // no fake model server: the demo never calls one
+    let mut cfg =
+        walldeck_core::demo::config(Config::default(), walldeck_core::demo::Scenario::Mixed);
+    cfg.caretaker.model_url = "http://127.0.0.1:1".into();
+    let h = Hub::new(cfg, true);
+    walldeck_core::demo::tick(&h, walldeck_core::demo::Scenario::Mixed, 0.0);
+    walldeck_core::demo::tick(&h, walldeck_core::demo::Scenario::Mixed, 2.0);
+    let base = serve(h.clone(), None).await;
+    let r = post_ask(&base, &ask_body("how are things?")).await;
+    assert_eq!(r.status(), 200);
+    let evs = events(r).await;
+    let names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["tool", "text", "text", "text", "done"], "{evs:?}");
+    assert_eq!(evs[0].1["tool"], "homelab_status");
+    let text: String = evs
+        .iter()
+        .filter(|(n, _)| n == "text")
+        .map(|(_, d)| d["delta"].as_str().unwrap())
+        .collect();
+    let n = h.snapshot().hosts.len();
+    assert!(
+        text.starts_with(&format!("Demo mode: walldeck sees {n} hosts, ")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Ask the real model on the Pi for more."),
+        "{text}"
+    );
 }

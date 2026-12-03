@@ -9,11 +9,13 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use crate::caretaker::records::{ActionMode, NewAction};
 use crate::config::{Config, Host};
 use crate::hub::Hub;
 use crate::outpost::client;
 use crate::outpost::protocol::{Request, Response, parse_request};
 use crate::remote::RunError;
+use crate::state::now_unix;
 
 /// Most characters of one tool result sent back to the model.
 pub const TOOL_RESULT_CHARS: usize = 4000;
@@ -165,14 +167,18 @@ pub fn schemas(cfg: &Config) -> Vec<Value> {
 pub struct ToolOutcome {
     /// The machine asked, when the call got that far.
     pub host: Option<String>,
+    /// True only when the tool really ran and gave data; refusals, unknown
+    /// tools, bad arguments and outpost failures are false.
+    pub ok: bool,
     /// Already capped; this goes back to the model.
     pub text: String,
 }
 
 impl ToolOutcome {
-    fn new(host: Option<String>, text: String) -> ToolOutcome {
+    fn new(host: Option<String>, ok: bool, text: String) -> ToolOutcome {
         ToolOutcome {
             host,
+            ok,
             text: cap(text),
         }
     }
@@ -207,19 +213,156 @@ impl OutpostCaller for SshCaller {
     }
 }
 
+/// The demo's outposts: canned answers shaped like the real ones, so nothing is asked of a
+/// real machine.
+struct DemoCaller;
+
+impl DemoCaller {
+    fn answer(host: &Host, req: &Request) -> Response {
+        match req {
+            Request::Overview => Response::data(json!({
+                "uptime_secs": 86_400 * 5 + 4_321,
+                "load": [3.9, 3.4, 2.7],
+                "mem_total_kb": 16_384_000,
+                "mem_avail_kb": 1_310_720,
+                "swap_total_kb": 4_194_304,
+                "swap_free_kb": 1_048_576,
+                "disks": [
+                    {"mount": "/", "used_kb": 440_000_000, "size_kb": 500_000_000, "used_pct": 88},
+                ],
+                "failed_units": ["php-fpm.service"],
+                "failed_units_error": null,
+            })),
+            Request::UnitStatus { unit } => Response::data(json!({
+                "Id": unit,
+                "LoadState": "loaded",
+                "ActiveState": "failed",
+                "SubState": "failed",
+                "Result": "signal",
+                "NRestarts": "6",
+                "ExecMainStatus": "11",
+                "ActiveEnterTimestamp": "Tue 2026-12-01 21:14:09 UTC",
+                "InactiveEnterTimestamp": "Wed 2026-12-02 09:41:52 UTC",
+                "UnitFileState": "enabled",
+            })),
+            Request::Logs { unit, .. } => {
+                let unit = unit.as_deref().unwrap_or("php-fpm");
+                let name = &host.name;
+                Response::data(json!({
+                    "lines": [
+                        format!("Dec 02 09:41:50 {name} {unit}[4102]: [pool www] child 4107 exited on signal 11 (SIGSEGV) after 3.2 seconds ×12"),
+                        format!("Dec 02 09:41:52 {name} systemd[1]: {unit}.service: Failed with result 'signal'."),
+                        format!("Dec 02 09:41:58 {name} systemd[1]: {unit}.service: Scheduled restart job, restart counter is at 6."),
+                    ],
+                    "truncated": false,
+                }))
+            }
+            other => Response::error(format!(
+                "demo mode has no canned answer for {}",
+                other.name()
+            )),
+        }
+    }
+}
+
+impl OutpostCaller for DemoCaller {
+    fn call<'a>(
+        &'a self,
+        host: &'a Host,
+        _cfg: &'a Config,
+        req: &'a Request,
+    ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+        Box::pin(async move { Ok(DemoCaller::answer(host, req)) })
+    }
+}
+
 /// The toolbox over walldeck's hub and the machines' outposts.
 pub struct HubToolbox {
     hub: Arc<Hub>,
     caller: Arc<dyn OutpostCaller>,
+    /// When set, every call writes an action: the mode and the incident it belongs to.
+    log: Option<(ActionMode, Option<i64>)>,
 }
 
+/// Text of the action left by a call that was dropped before it finished.
+const CANCELLED: &str = "cancelled: the conversation ended or ran out of time";
+
+/// Writes the call's action exactly once: on `finish`, or on drop if the
+/// call future was cancelled first.
+struct ActionGuard {
+    hub: Arc<Hub>,
+    mode: ActionMode,
+    incident: Option<i64>,
+    tool: String,
+    args: String,
+    /// The machine, once the call has found it.
+    host: std::sync::Mutex<Option<String>>,
+    done: bool,
+}
+
+impl ActionGuard {
+    fn write(&self, host: Option<&str>, ok: bool, result: &str) {
+        let action = NewAction {
+            incident: self.incident,
+            at: now_unix(),
+            mode: self.mode,
+            tool: &self.tool,
+            host,
+            args: &self.args,
+            ok,
+            result,
+        };
+        // short synchronous lock; a write error never fails the tool call
+        if let Err(e) = self.hub.store_lenient().log_action(&action) {
+            tracing::error!("could not record caretaker action {}: {e}", self.tool);
+        }
+    }
+
+    fn finish(mut self, o: &ToolOutcome) {
+        self.done = true;
+        self.write(o.host.as_deref(), o.ok, &o.text);
+    }
+}
+
+impl Drop for ActionGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let host = match self.host.lock() {
+            Ok(h) => h.clone(),
+            Err(e) => e.into_inner().clone(),
+        };
+        self.write(host.as_deref(), false, CANCELLED);
+    }
+}
+
+/// Most characters of a call's arguments kept in its action record.
+const ARGS_LOG_CHARS: usize = 300;
+
 impl HubToolbox {
-    pub fn new(hub: Arc<Hub>) -> HubToolbox {
-        HubToolbox::with_caller(hub, Arc::new(SshCaller))
+    /// The toolbox for this hub: real outposts over ssh, canned ones in demo mode.
+    pub fn for_hub(hub: Arc<Hub>) -> HubToolbox {
+        let caller: Arc<dyn OutpostCaller> = if hub.snapshot().demo {
+            Arc::new(DemoCaller)
+        } else {
+            Arc::new(SshCaller)
+        };
+        HubToolbox::with_caller(hub, caller)
     }
 
     pub fn with_caller(hub: Arc<Hub>, caller: Arc<dyn OutpostCaller>) -> HubToolbox {
-        HubToolbox { hub, caller }
+        HubToolbox {
+            hub,
+            caller,
+            log: None,
+        }
+    }
+
+    /// Record every call as an action in `mode`, under `incident` if any.
+    pub fn logging(mut self, mode: ActionMode, incident: Option<i64>) -> HubToolbox {
+        self.log = Some((mode, incident));
+        self
     }
 
     /// Hosts and the newest active errors as JSON that fits in one tool result.
@@ -285,11 +428,17 @@ impl HubToolbox {
         render(&errors, &hosts)
     }
 
-    async fn outpost(&self, name: &str, arguments: &str) -> ToolOutcome {
-        let outcome =
-            |host: Option<&str>, text: String| ToolOutcome::new(host.map(String::from), text);
+    async fn outpost(
+        &self,
+        name: &str,
+        arguments: &str,
+        known: &std::sync::Mutex<Option<String>>,
+    ) -> ToolOutcome {
+        let outcome = |host: Option<&str>, ok: bool, text: String| {
+            ToolOutcome::new(host.map(String::from), ok, text)
+        };
         let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(arguments) else {
-            return outcome(None, "arguments must be a JSON object".into());
+            return outcome(None, false, "arguments must be a JSON object".into());
         };
         let cfg = self.hub.config();
         let wanted = match args.remove("host") {
@@ -306,10 +455,14 @@ impl HubToolbox {
             };
             return outcome(
                 None,
+                false,
                 format!("no host named \"{wanted}\" with an outpost; hosts: {hosts}"),
             );
         };
         let h = Some(host.name.as_str());
+        if let Ok(mut k) = known.lock() {
+            *k = Some(host.name.clone());
+        }
         let mut body = Map::new();
         body.insert("tool".into(), json!(name));
         if !args.is_empty() {
@@ -318,25 +471,28 @@ impl HubToolbox {
         let bytes = Value::Object(body).to_string();
         let req = match parse_request(bytes.as_bytes()) {
             Ok(r) => r,
-            Err(r) => return outcome(h, format!("bad arguments: {r}")),
+            Err(r) => return outcome(h, false, format!("bad arguments: {r}")),
         };
         if req.is_fix() {
-            return outcome(h, fix_refusal(req.name()));
+            return outcome(h, false, fix_refusal(req.name()));
         }
-        let text = match self.caller.call(host, &cfg, &req).await {
-            Err(e) => format!("could not reach {}: {e}", host.name),
-            Ok(resp) if resp.ok => resp.data.unwrap_or(Value::Null).to_string(),
+        let (ok, text) = match self.caller.call(host, &cfg, &req).await {
+            Err(e) => (false, format!("could not reach {}: {e}", host.name)),
+            Ok(resp) if resp.ok => (true, resp.data.unwrap_or(Value::Null).to_string()),
             Ok(Response {
                 refused: Some(r), ..
-            }) => format!("refused: {r}"),
-            Ok(resp) => format!(
-                "error: {}",
-                resp.error
-                    .as_deref()
-                    .unwrap_or("the outpost gave no reason")
+            }) => (false, format!("refused: {r}")),
+            Ok(resp) => (
+                false,
+                format!(
+                    "error: {}",
+                    resp.error
+                        .as_deref()
+                        .unwrap_or("the outpost gave no reason")
+                ),
             ),
         };
-        outcome(h, text)
+        outcome(h, ok, text)
     }
 }
 
@@ -344,13 +500,18 @@ fn fix_refusal(name: &str) -> String {
     format!("\"{name}\" changes things and is not available yet")
 }
 
-impl Toolbox for HubToolbox {
-    async fn call(&self, name: &str, arguments: &str) -> ToolOutcome {
+impl HubToolbox {
+    async fn run(
+        &self,
+        name: &str,
+        arguments: &str,
+        known: &std::sync::Mutex<Option<String>>,
+    ) -> ToolOutcome {
         if name == STATUS_TOOL {
-            return ToolOutcome::new(None, self.status());
+            return ToolOutcome::new(None, true, self.status());
         }
         if FIX_TOOLS.contains(&name) {
-            return ToolOutcome::new(None, fix_refusal(name));
+            return ToolOutcome::new(None, false, fix_refusal(name));
         }
         if !READ_TOOLS.contains(&name) {
             let cfg = self.hub.config();
@@ -360,10 +521,32 @@ impl Toolbox for HubToolbox {
                 .collect();
             return ToolOutcome::new(
                 None,
+                false,
                 format!("unknown tool \"{name}\"; use one of: {}", names.join(", ")),
             );
         }
-        self.outpost(name, arguments).await
+        self.outpost(name, arguments, known).await
+    }
+}
+
+impl Toolbox for HubToolbox {
+    async fn call(&self, name: &str, arguments: &str) -> ToolOutcome {
+        let guard = self.log.map(|(mode, incident)| ActionGuard {
+            hub: self.hub.clone(),
+            mode,
+            incident,
+            tool: name.to_string(),
+            args: first_chars(arguments, ARGS_LOG_CHARS).to_string(),
+            host: std::sync::Mutex::new(None),
+            done: false,
+        });
+        let none = std::sync::Mutex::new(None);
+        let known = guard.as_ref().map_or(&none, |g| &g.host);
+        let outcome = self.run(name, arguments, known).await;
+        if let Some(g) = guard {
+            g.finish(&outcome);
+        }
+        outcome
     }
 }
 
@@ -560,6 +743,98 @@ mod tests {
             out.text
         );
         assert_eq!(out.host.as_deref(), Some("rhel"));
+    }
+
+    #[tokio::test]
+    async fn logging_toolbox_writes_actions() {
+        use crate::caretaker::records::ActionMode;
+        let (hub, _, tb) = toolbox(false);
+        let tb = tb.logging(ActionMode::Chat, None);
+        let args = format!(r#"{{"host":"pi","pad":"{}"}}"#, "é".repeat(400));
+        let out = tb.call("logs", r#"{"host":"rhel"}"#).await;
+        assert!(out.ok);
+        let out = tb.call("restart_unit", &args).await;
+        assert!(!out.ok);
+        let acts = hub.store().chat_actions(0, 10).unwrap();
+        assert_eq!(acts.len(), 2);
+        // newest first
+        assert_eq!(acts[1].tool, "logs");
+        assert_eq!(acts[1].host.as_deref(), Some("rhel"));
+        assert!(acts[1].ok);
+        assert_eq!(acts[1].mode, ActionMode::Chat);
+        assert_eq!(acts[0].tool, "restart_unit");
+        assert!(!acts[0].ok);
+        assert_eq!(acts[0].host, None);
+        assert_eq!(acts[0].result, out.text);
+        assert_eq!(acts[0].args.chars().count(), 300);
+        assert!(args.starts_with(&acts[0].args));
+        // a plain toolbox writes nothing
+        let (hub2, _, plain) = toolbox(false);
+        plain.call("homelab_status", "{}").await;
+        assert!(hub2.store().chat_actions(0, 10).unwrap().is_empty());
+    }
+
+    struct Hang;
+
+    impl OutpostCaller for Hang {
+        fn call<'a>(
+            &'a self,
+            _host: &'a Host,
+            _cfg: &'a Config,
+            _req: &'a Request,
+        ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok(Response::data(json!({})))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_call_is_logged() {
+        let hub = Hub::new(config(), true);
+        let tb =
+            HubToolbox::with_caller(hub.clone(), Arc::new(Hang)).logging(ActionMode::Chat, None);
+        let r = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            tb.call("overview", r#"{"host":"rhel"}"#),
+        )
+        .await;
+        assert!(r.is_err());
+        let acts = hub.store().chat_actions(0, 10).unwrap();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(!acts[0].ok);
+        assert_eq!(acts[0].tool, "overview");
+        assert_eq!(acts[0].host.as_deref(), Some("rhel"));
+        assert_eq!(acts[0].result, CANCELLED);
+    }
+
+    #[tokio::test]
+    async fn completed_call_logs_once() {
+        let (hub, _, tb) = toolbox(false);
+        let tb = tb.logging(ActionMode::Chat, None);
+        tb.call("overview", r#"{"host":"rhel"}"#).await;
+        let acts = hub.store().chat_actions(0, 10).unwrap();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(acts[0].ok);
+    }
+
+    #[tokio::test]
+    async fn ok_is_true_only_for_data() {
+        let (_, _, tb) = toolbox(false);
+        assert!(tb.call("homelab_status", "{}").await.ok);
+        assert!(tb.call("overview", r#"{"host":"rhel"}"#).await.ok);
+        for (n, a) in [
+            ("reboot", "{}"),
+            ("overview", "nope"),
+            ("overview", r#"{"host":"pi"}"#),
+            ("unit_status", r#"{"host":"rhel","unit":"-x"}"#),
+            ("", ""),
+        ] {
+            assert!(!tb.call(n, a).await.ok, "{n}");
+        }
+        let (_, _, down) = toolbox(true);
+        assert!(!down.call("overview", r#"{"host":"rhel"}"#).await.ok);
     }
 
     #[test]

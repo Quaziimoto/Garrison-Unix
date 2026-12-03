@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const PANELS: &[&str] = &["servers", "errors", "sports", "github", "news"];
+pub const PANELS: &[&str] = &["servers", "errors", "caretaker", "sports", "github", "news"];
+
+/// The panels a fresh config shows: the caretaker panel is opt-in.
+pub const DEFAULT_PANELS: &[&str] = &["servers", "errors", "sports", "github", "news"];
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -40,6 +43,25 @@ pub struct Caretaker {
     pub max_minutes: u32,
     /// The ssh key that reaches each machine's outpost (and nothing else).
     pub outpost_key: PathBuf,
+    /// When the wall's daily summary is written, local time `HH:MM`.
+    pub daily_recap: String,
+}
+
+impl Caretaker {
+    /// `daily_recap` as hour and minute; `None` unless it is `HH:MM` on a 24-hour clock.
+    pub fn daily_recap_hm(&self) -> Option<(u32, u32)> {
+        let b = self.daily_recap.as_bytes();
+        if b.len() != 5 || b[2] != b':' {
+            return None;
+        }
+        let two = |x: &[u8]| -> Option<u32> {
+            x.iter()
+                .all(u8::is_ascii_digit)
+                .then(|| x.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')))
+        };
+        let (h, m) = (two(&b[..2])?, two(&b[3..])?);
+        (h < 24 && m < 60).then_some((h, m))
+    }
 }
 
 impl Default for Caretaker {
@@ -50,6 +72,7 @@ impl Default for Caretaker {
             max_steps: 8,
             max_minutes: 5,
             outpost_key: PathBuf::from("/var/lib/walldeck/caretaker_key"),
+            daily_recap: "08:00".into(),
         }
     }
 }
@@ -313,7 +336,7 @@ pub struct Display {
 impl Default for Display {
     fn default() -> Self {
         Display {
-            panels: PANELS.iter().map(|s| s.to_string()).collect(),
+            panels: DEFAULT_PANELS.iter().map(|s| s.to_string()).collect(),
             title: "Homelab".into(),
             scale: 1.0,
             clock: ClockFormat::H12,
@@ -686,6 +709,9 @@ impl Config {
         if !(ct.model_url.starts_with("http://") || ct.model_url.starts_with("https://")) {
             out.push("caretaker.model_url must start with http:// or https://".into());
         }
+        if ct.daily_recap_hm().is_none() {
+            out.push(r#"caretaker.daily_recap must be HH:MM (24-hour), like "08:00""#.into());
+        }
         if self.server.listen.parse::<std::net::SocketAddr>().is_err() {
             out.push(format!(
                 "server.listen \"{}\" is not an address like 127.0.0.1:8080",
@@ -931,6 +957,7 @@ mod tests {
         assert!(!c.enabled);
         assert_eq!(c.model_url, "http://127.0.0.1:8081");
         assert_eq!((c.max_steps, c.max_minutes), (8, 5));
+        assert_eq!(c.daily_recap, "08:00");
         let problems = |c: Caretaker| {
             Config {
                 caretaker: c,
@@ -974,6 +1001,31 @@ mod tests {
             }),
             vec!["caretaker.model_url must start with http:// or https://"]
         );
+        for bad in ["8:00", "24:00", "08:60", "08-00", "0a:00", ""] {
+            assert_eq!(
+                problems(Caretaker {
+                    daily_recap: bad.into(),
+                    ..base()
+                }),
+                vec![r#"caretaker.daily_recap must be HH:MM (24-hour), like "08:00""#],
+                "{bad:?}"
+            );
+        }
+        for good in ["00:00", "23:59", "08:00"] {
+            let c = Caretaker {
+                daily_recap: good.into(),
+                ..base()
+            };
+            assert!(problems(c.clone()).is_empty(), "{good}");
+        }
+        assert_eq!(
+            Caretaker {
+                daily_recap: "23:59".into(),
+                ..base()
+            }
+            .daily_recap_hm(),
+            Some((23, 59))
+        );
         assert!(
             problems(Caretaker {
                 max_steps: 20,
@@ -990,10 +1042,11 @@ mod tests {
         assert_eq!(ex.caretaker, Caretaker::default());
         // the new keys load and survive the settings page's save
         let c = parse(
-            "[caretaker]\nenabled = true\nmodel_url = \"http://pi:8081\"\nmax_steps = 3\nmax_minutes = 2\n",
+            "[caretaker]\nenabled = true\nmodel_url = \"http://pi:8081\"\nmax_steps = 3\nmax_minutes = 2\ndaily_recap = \"21:30\"\n",
         )
         .unwrap();
         assert!(c.caretaker.enabled);
+        assert_eq!(c.caretaker.daily_recap, "21:30");
         assert_eq!(c.caretaker.model_url, "http://pi:8081");
         let back = Config::parse(&c.to_toml().unwrap(), Path::new("t")).unwrap();
         assert_eq!(back, c);
@@ -1132,6 +1185,14 @@ mod tests {
         );
         assert!(e.message.contains("isn't a branch name"));
         assert!(e.message.contains("at least 60"));
+    }
+
+    #[test]
+    fn default_panels_leave_out_the_caretaker() {
+        let d = Display::default();
+        assert!(!d.panels.iter().any(|p| p == "caretaker"));
+        assert!(PANELS.contains(&"caretaker"));
+        assert!(parse("[display]\npanels = [\"servers\", \"caretaker\"]\n").is_ok());
     }
 
     #[test]
