@@ -417,6 +417,8 @@ test("caretakerModel says model offline", () => {
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: null }), 1000).offline, false);
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: true }), 1000).offline, false);
   assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas" }), 1000).investigating, "nas");
+  assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas" }), 1000).checking, false);
+  assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas", checking: true }), 1000).checking, true);
 });
 
 test("layout with caretaker", () => {
@@ -484,4 +486,6 @@ test("caretakerView folds the extras into the aside and one footer when stacked"
   assert.deepEqual(w.footers, [m.quiet, m.daily]);
   assert.deepEqual(WD.caretakerView({ ...m, investigating: "nas", more: 0, quiet: "", daily: null }, true),
     { compact: true, aside: { text: "looking at nas…", warn: false }, footers: [] });
+  assert.deepEqual(WD.caretakerView({ ...m, investigating: "nas", checking: true, more: 0, quiet: "", daily: null }, true).aside,
+    { text: "checking nas…", warn: false });
 });

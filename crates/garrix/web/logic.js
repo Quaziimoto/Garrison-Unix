@@ -322,7 +322,7 @@
   function caretakerModel(state, now, maxRows = Infinity) {
     const c = state.caretaker;
     if (!c || !c.enabled) {
-      return { show: false, offline: false, waiting: [], recent: [], more: 0, quiet: "", daily: null, investigating: null };
+      return { show: false, offline: false, waiting: [], recent: [], more: 0, quiet: "", daily: null, investigating: null, checking: false };
     }
     const row = (i) => ({
       id: i.id,
@@ -351,6 +351,7 @@
       quiet: n > 0 ? `${plural(n, "routine check")}, nothing to do` : "",
       daily: c.daily || null,
       investigating: c.investigating || null,
+      checking: !!c.checking,
     };
   }
 
@@ -359,7 +360,8 @@
    * room for one footer line and no "+N more" row, so those fold into the aside and one footer.
    */
   function caretakerView(m, compact) {
-    const status = m.investigating ? `looking at ${m.investigating}…` : m.offline ? "model offline" : "";
+    const doing = m.checking ? "checking" : "looking at";
+    const status = m.investigating ? `${doing} ${m.investigating}…` : m.offline ? "model offline" : "";
     const more = compact && m.more ? `+${m.more} more waiting` : "";
     const aside = { text: [status, more].filter(Boolean).join(" · "), warn: !m.investigating && m.offline };
     const lines = [m.quiet, m.daily].filter(Boolean);

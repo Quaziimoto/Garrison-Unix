@@ -10,3 +10,4 @@ pub mod runner;
 pub mod scripted;
 pub mod toolbox;
 pub mod triggers;
+pub mod verify;
