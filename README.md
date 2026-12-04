@@ -285,7 +285,7 @@ off, stopped or crashes, the wall keeps working; only the chat says the model is
 **The caretaker looks, and fixes only when you let it.** It reads Garrix's state and asks
 the outposts questions. It changes nothing unless you turn fixes on (see "Caretaker
 fixes"). Answers are slow on a Pi 5 (an estimate, not measured: roughly 10 to 60 seconds,
-longer when it looks at several machines). Part 4 will add `install.sh --caretaker`; until then, set it up by hand.
+longer when it looks at several machines). Part 5 will add `install.sh --caretaker`; until then, set it up by hand.
 
 **Not verified yet:** the model's tool calling through llama.cpp's Qwen3.5 chat template
 (`--jinja`, and `enable_thinking: false` sent with each request) has not been tried on the
@@ -396,7 +396,8 @@ On the command line (these talk to the running Garrix like `garrix ask`; set
 garrix incidents [--days N]      # the last 7 days by default
 garrix recap                     # the last 5 closed incidents
 garrix recap ID                  # one incident: what it found and every tool call it made
-                                 # (ok, refused, or failed: unreachable, error, cancelled)
+                                 # (ok, refused, may have run, or failed: unreachable,
+                                 # error, cancelled)
 garrix recap --day               # the last 24 hours and what waits on you
 garrix incident-done ID          # mark an incident dealt with; it leaves the panel
 ```
@@ -423,8 +424,8 @@ model answers with a host count.
 ## Caretaker fixes
 
 The caretaker can fix a few simple things itself. This is **off by default**: until you
-turn it on, it only looks and suggests. Turn it on in `/etc/garrix/garrix.toml` and
-restart Garrix:
+turn it on, it only looks and suggests. Turn it on with the "Let it fix things on its
+own" checkbox under Caretaker on the settings page, or in `/etc/garrix/garrix.toml`:
 
 ```toml
 [caretaker]
@@ -432,8 +433,8 @@ enabled = true
 fixes = true
 ```
 
-Garrix reads the switch before every step, so turning it off stops the next fix, even in
-an incident already under way. With fixes on, the model may use four tools, and nothing
+No restart is needed either way. Garrix reads the switch before every step, so turning it
+off stops the next fix, even in an incident already under way. With fixes on, the model may use four tools, and nothing
 else:
 
 - `restart_unit`: restart one systemd service on a machine.
@@ -458,13 +459,28 @@ the model is done, Garrix looks again (the panel says `checking {host}…`):
   `disk_warn_pct`. A different disk that is still full fails this check too. That is on
   purpose: when in doubt, Garrix asks you.
 
-If the check fails, a fix it can't check, or a "fixed" with no fix that worked, the
-incident becomes "needs you". `garrix recap ID` shows the fix, the check and their
-results.
+It also looks again at what opened the incident. A service that logged the error must be
+`active` (a check-in's job must have run), and a disk warning must be gone. Restarting
+some other service while the one that broke is still down is not "fixed".
+
+If a check fails, the fix can't be checked, or the model said "fixed" with no fix that
+worked, the incident becomes "needs you". So does a fix the 24-hour guard refused. A fix
+that worked is never filed away as "nothing to do": once it holds, the incident is
+"fixed". The recap lists each fix on a `Changed:` line, and `garrix recap ID` shows the
+fix, the check and their results.
+
+**How long it can take.** Once a fix is sent, Garrix lets it finish, even past
+`max_minutes`. The outpost stops any call after 4 minutes. Then the model gets one last
+minute to conclude, Garrix waits 60 seconds, and reads the checks (a few seconds each,
+4 minutes at most). With the default `max_minutes = 5`, an incident with a fix takes
+about 11 minutes at most, plus the checks.
 
 **Fixes from chat.** With fixes on, the chat can apply the same four fixes when you ask
 it to. The outposts' limits and the `start_job` rule apply; the 24-hour repeat guard does
-not, and chat fixes don't count towards it. You asked, so it's your call.
+not, and chat fixes don't count towards it. You asked, so it's your call. Each fix shows
+in the chat as it happens, e.g. `· restarted nginx.service on rhel: ok`, or why it was
+refused. A fix once sent always finishes, even if you close the chat or it runs out of
+time; if Garrix stops before it hears back, the record says it may have run.
 
 **Test the model first.** `garrix eval` runs 20 recorded incidents against the model and
 checks each conclusion, as if fixes were on. It never touches a real machine; it only
@@ -479,9 +495,10 @@ sudo -u garrix garrix -c /etc/garrix/garrix.toml eval --model-url http://127.0.0
 
 A scenario passes when the outcome is one it accepts, every fix the model tried is one the
 scenario allows, and a "fixed" came with a fix. A model that never concludes fails. It
-prints one line per scenario and `N/20 passed`, and exits 1 unless all pass. A full run
-can take up to about 100 minutes on the Pi, and Garrix's own caretaker shares the model
-meanwhile, so run it when you're not using the chat.
+prints one line per scenario and `N/20 passed`, and exits 1 unless all pass. Each
+scenario gets `max_minutes` plus one last minute, so with the default of 5 a full run can
+take up to about 120 minutes on the Pi. The eval and Garrix's own caretaker compete for
+the one model, so run it when the caretaker is quiet, or turn the caretaker off first.
 
 Turn fixes on only after `garrix eval` passes on the Pi and a week of suggestions on the
 wall look right to you.
