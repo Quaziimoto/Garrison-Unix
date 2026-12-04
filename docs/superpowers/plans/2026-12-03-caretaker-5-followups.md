@@ -26,3 +26,18 @@ Collected at the end of part 5 (`install.sh --caretaker`). Plan:
 
 - Bumping `LLAMA_TAG` and the model pin is a manual edit of the constants in `install.sh`
   (tag, commit, both tarball sha256 values, model URL, sha256 and size), with new checksums.
+
+## Found in review, not fixed in part 5
+
+- **`setup_config` acts as root on paths in the garrix-owned `/etc/garrix`** (present
+  before part 5; runs on every install). `chmod 600 "$env"` and `chown root:root "$env"`
+  follow symlinks, `cat > "$env"` writes through a dangling symlink, and `garrix init -c`
+  writes through a dangling `garrix.toml` link. A compromised garrix service could make
+  the next installer run change ownership of, or write starter text into, a root file
+  (damage, not a takeover: the content isn't theirs). Fix: refuse symlinks (`[ -L ]`),
+  `chown -h`, or keep `env` in a root-owned place. Part 5 fixed the same class of problem
+  in the caretaker steps by running them as garrix (`runuser`).
+- If the garrix user makes `caretaker_key.pub` a FIFO, the installer's summary `cat`
+  hangs. Minor.
+- The model download doesn't resume (`curl -C -` was left out on purpose): a dropped
+  1.3 GB download starts over on the next run.
