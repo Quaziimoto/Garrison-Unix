@@ -102,7 +102,7 @@ enum Cmd {
         #[command(flatten)]
         remote: Remote,
     },
-    /// Ask the caretaker about the homelab (read-only).
+    /// Ask the caretaker about the homelab; with fixes on, it can apply them.
     Ask {
         /// The question; the words are joined with spaces.
         #[arg(required = true)]

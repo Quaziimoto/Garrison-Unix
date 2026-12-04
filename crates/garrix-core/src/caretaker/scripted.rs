@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The demo's model: no network, no weights. It follows a fixed script so the whole loop
-//! (incident, investigation, wall panel, chat) can be seen and tested with `serve --demo`.
+//! (incident, investigation, fix and check, wall panel, chat) can be seen and tested with
+//! `serve --demo`.
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -11,7 +12,11 @@ use crate::hub::Hub;
 /// What the demo's incidents recommend: nothing was checked on a real machine.
 pub const DEMO_RECOMMENDATION: &str = "This is demo mode; nothing was checked on a real machine.";
 
+/// What the demo's fixed incidents say: the fix was made on a canned outpost.
+pub const DEMO_FIXED: &str = "This is demo mode; nothing was changed on a real machine.";
+
 const STATUS_TOOL: &str = "homelab_status";
+const RESTART_TOOL: &str = "restart_unit";
 const BRIEF_START: &str = "Incident on ";
 const BRIEF_MIDDLE: &str = ". What Garrix noticed:";
 
@@ -35,11 +40,16 @@ impl ScriptedModel {
     }
 }
 
+/// The script's call ids are `demo-` and the tool's name.
+fn call_id(name: &str) -> String {
+    format!("demo-{name}")
+}
+
 fn call(name: &str, args: Value) -> Turn {
     Turn {
         content: String::new(),
         tool_calls: vec![ToolCall {
-            id: format!("demo-{name}"),
+            id: call_id(name),
             name: name.into(),
             arguments: args.to_string(),
         }],
@@ -60,6 +70,34 @@ fn brief(messages: &[Message]) -> Option<(String, String)> {
         .find_map(|l| l.strip_prefix("- "))
         .unwrap_or("something changed");
     Some((host.to_string(), first.to_string()))
+}
+
+/// The result text of the script's call to `name`, if it made one.
+fn result_text<'a>(messages: &'a [Message], name: &str) -> Option<&'a str> {
+    let id = call_id(name);
+    messages
+        .iter()
+        .find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(id.as_str()))
+        .map(|m| m.content.as_str())
+}
+
+/// The result of the script's call to `name`, as JSON; none for a refusal or error text.
+fn result_of(messages: &[Message], name: &str) -> Option<Value> {
+    serde_json::from_str(result_text(messages, name)?).ok()
+}
+
+/// A failed unit from `overview` that the incident brief names.
+fn failed_in_brief(messages: &[Message]) -> Option<String> {
+    let text = &messages
+        .iter()
+        .find(|m| m.role == Role::User && m.content.starts_with(BRIEF_START))?
+        .content;
+    result_of(messages, "overview")?["failed_units"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|u| text.contains(u))
+        .map(String::from)
 }
 
 /// How many hosts Garrix lists and how many of them are not ok, from `homelab_status`.
@@ -95,9 +133,24 @@ impl Model for ScriptedModel {
         if offered(CONCLUDE) {
             let (host, first) = brief(messages).unwrap_or_default();
             let overview = done == 1 && offered("overview") && self.outposts.contains(&host);
-            return Ok(match done {
-                0 if offered(STATUS_TOOL) => call(STATUS_TOOL, json!({})),
+            // tried once at most: a refused restart is not tried again
+            let tried = result_text(messages, RESTART_TOOL).is_some();
+            let restarted = result_of(messages, RESTART_TOOL).is_some_and(|r| r["done"] == true);
+            let failed = failed_in_brief(messages);
+            return Ok(match (done, failed) {
+                (0, ..) if offered(STATUS_TOOL) => call(STATUS_TOOL, json!({})),
                 _ if overview => call("overview", json!({ "host": host })),
+                (_, Some(unit)) if restarted => call(
+                    CONCLUDE,
+                    json!({
+                        "outcome": "fixed",
+                        "diagnosis": format!("Demo: {unit} had failed on {host}; restarted it"),
+                        "recommendation": DEMO_FIXED,
+                    }),
+                ),
+                (_, Some(unit)) if !tried && offered(RESTART_TOOL) => {
+                    call(RESTART_TOOL, json!({ "host": host, "unit": unit }))
+                }
                 _ => call(
                     CONCLUDE,
                     json!({
@@ -177,12 +230,19 @@ mod tests {
         hub
     }
 
-    /// Passes calls on and remembers their names.
-    struct Recorder(HubToolbox, Mutex<Vec<String>>);
+    /// Passes calls on and remembers their names; refuses every restart when `.2`.
+    struct Recorder(HubToolbox, Mutex<Vec<String>>, bool);
 
     impl Toolbox for Recorder {
         async fn call(&self, name: &str, arguments: &str) -> ToolOutcome {
             self.1.lock().unwrap().push(name.to_string());
+            if self.2 && name == RESTART_TOOL {
+                return ToolOutcome {
+                    host: None,
+                    ok: false,
+                    text: "refused: already fixed 3 times in 24 h; this needs the owner".into(),
+                };
+            }
             self.0.call(name, arguments).await
         }
 
@@ -201,15 +261,27 @@ mod tests {
         hub: &Arc<Hub>,
         host: &str,
     ) -> (crate::caretaker::investigate::Conclusion, Vec<String>) {
+        investigate_brief(hub, brief_for(host), false).await
+    }
+
+    async fn investigate_brief(
+        hub: &Arc<Hub>,
+        brief: String,
+        refuse_restarts: bool,
+    ) -> (crate::caretaker::investigate::Conclusion, Vec<String>) {
         let model = model_for(hub);
-        let tools = Recorder(HubToolbox::for_hub(hub.clone()), Mutex::new(Vec::new()));
+        let tools = Recorder(
+            HubToolbox::for_hub(hub.clone()),
+            Mutex::new(Vec::new()),
+            refuse_restarts,
+        );
         let c = investigate(
             &model,
             &tools,
             &HubGate(hub.clone()),
             &schemas(&hub.config()),
             "system".into(),
-            brief_for(host),
+            brief,
             8,
             5,
         )
@@ -229,6 +301,34 @@ mod tests {
         );
         assert_eq!(c.recommendation.as_deref(), Some(DEMO_RECOMMENDATION));
         assert_eq!(calls, ["homelab_status", "overview"]);
+    }
+
+    #[tokio::test]
+    async fn scripted_incident_restarts_the_failed_unit_it_was_told_of() {
+        let hub = demo_hub();
+        let brief = format!(
+            "{}\n- error from php-fpm.service: child exited on signal 11",
+            brief_for("rhel-server")
+        );
+        let (c, calls) = investigate_brief(&hub, brief.clone(), false).await;
+        assert_eq!(c.outcome, Outcome::Fixed);
+        assert_eq!(
+            c.diagnosis,
+            "Demo: php-fpm.service had failed on rhel-server; restarted it"
+        );
+        assert_eq!(c.recommendation.as_deref(), Some(DEMO_FIXED));
+        assert_eq!(calls, ["homelab_status", "overview", "restart_unit"]);
+        // with fixes off, the same brief gets a suggestion
+        let mut cfg = (*hub.config()).clone();
+        cfg.caretaker.fixes = false;
+        let off = Hub::new(cfg, true);
+        let (c, calls) = investigate_brief(&off, brief.clone(), false).await;
+        assert_eq!(c.outcome, Outcome::Recommend);
+        assert_eq!(calls, ["homelab_status", "overview"]);
+        // a refused restart is not tried again: a suggestion
+        let (c, calls) = investigate_brief(&demo_hub(), brief, true).await;
+        assert_eq!(c.outcome, Outcome::Recommend);
+        assert_eq!(calls, ["homelab_status", "overview", "restart_unit"]);
     }
 
     #[tokio::test]

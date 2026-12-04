@@ -277,25 +277,57 @@ impl OutpostCaller for SshCaller {
 }
 
 /// The demo's outposts: canned answers shaped like the real ones, so nothing is asked of a
-/// real machine.
-struct DemoCaller;
+/// real machine. A restart is remembered, so the unit is active afterwards.
+#[derive(Default)]
+struct DemoCaller {
+    /// The (host, unit) pairs restarted so far.
+    restarted: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+/// The demo's one failed unit.
+const DEMO_FAILED_UNIT: &str = "php-fpm.service";
 
 impl DemoCaller {
-    fn answer(host: &Host, req: &Request) -> Response {
+    fn was_restarted(&self, host: &str, unit: &str) -> bool {
+        let r = self.restarted.lock().unwrap_or_else(|e| e.into_inner());
+        r.iter().any(|(h, u)| h == host && u == unit)
+    }
+
+    fn answer(&self, host: &Host, req: &Request) -> Response {
         match req {
-            Request::Overview => Response::data(json!({
-                "uptime_secs": 86_400 * 5 + 4_321,
-                "load": [3.9, 3.4, 2.7],
-                "mem_total_kb": 16_384_000,
-                "mem_avail_kb": 1_310_720,
-                "swap_total_kb": 4_194_304,
-                "swap_free_kb": 1_048_576,
-                "disks": [
-                    {"mount": "/", "used_kb": 440_000_000, "size_kb": 500_000_000, "used_pct": 88},
-                ],
-                "failed_units": ["php-fpm.service"],
-                "failed_units_error": null,
-            })),
+            Request::Overview => {
+                let failed: Vec<&str> = [DEMO_FAILED_UNIT]
+                    .into_iter()
+                    .filter(|u| !self.was_restarted(&host.name, u))
+                    .collect();
+                Response::data(json!({
+                    "uptime_secs": 86_400 * 5 + 4_321,
+                    "load": [3.9, 3.4, 2.7],
+                    "mem_total_kb": 16_384_000,
+                    "mem_avail_kb": 1_310_720,
+                    "swap_total_kb": 4_194_304,
+                    "swap_free_kb": 1_048_576,
+                    "disks": [
+                        {"mount": "/", "used_kb": 440_000_000, "size_kb": 500_000_000, "used_pct": 88},
+                    ],
+                    "failed_units": failed,
+                    "failed_units_error": null,
+                }))
+            }
+            Request::UnitStatus { unit } if self.was_restarted(&host.name, unit) => {
+                Response::data(json!({
+                    "Id": unit,
+                    "LoadState": "loaded",
+                    "ActiveState": "active",
+                    "SubState": "running",
+                    "Result": "success",
+                    "NRestarts": "0",
+                    "ExecMainStatus": "0",
+                    "ActiveEnterTimestamp": "Wed 2026-12-02 09:45:03 UTC",
+                    "InactiveEnterTimestamp": "Wed 2026-12-02 09:41:52 UTC",
+                    "UnitFileState": "enabled",
+                }))
+            }
             Request::UnitStatus { unit } => Response::data(json!({
                 "Id": unit,
                 "LoadState": "loaded",
@@ -308,6 +340,21 @@ impl DemoCaller {
                 "InactiveEnterTimestamp": "Wed 2026-12-02 09:41:52 UTC",
                 "UnitFileState": "enabled",
             })),
+            Request::RestartUnit { unit } => {
+                let was_failed = unit == DEMO_FAILED_UNIT && !self.was_restarted(&host.name, unit);
+                if !self.was_restarted(&host.name, unit) {
+                    let mut r = self.restarted.lock().unwrap_or_else(|e| e.into_inner());
+                    r.push((host.name.clone(), unit.clone()));
+                }
+                Response::data(json!({
+                    "done": true,
+                    "exit": 0,
+                    "timed_out": false,
+                    "unit": unit,
+                    "was_failed": was_failed,
+                    "active_after": "active",
+                }))
+            }
             Request::Logs { unit, .. } => {
                 let unit = unit.as_deref().unwrap_or("php-fpm");
                 let name = &host.name;
@@ -335,7 +382,7 @@ impl OutpostCaller for DemoCaller {
         _cfg: &'a Config,
         req: &'a Request,
     ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
-        Box::pin(async move { Ok(DemoCaller::answer(host, req)) })
+        Box::pin(async move { Ok(self.answer(host, req)) })
     }
 }
 
@@ -407,7 +454,7 @@ impl HubToolbox {
     /// The toolbox for this hub: real outposts over ssh, canned ones in demo mode.
     pub fn for_hub(hub: Arc<Hub>) -> HubToolbox {
         let caller: Arc<dyn OutpostCaller> = if hub.snapshot().demo {
-            Arc::new(DemoCaller)
+            Arc::new(DemoCaller::default())
         } else {
             Arc::new(SshCaller)
         };
@@ -1171,6 +1218,42 @@ mod tests {
         assert!(!out.ok);
         assert_eq!(out.text, "refused: fixes are turned off");
         assert_eq!(fake.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn demo_caller_restarts_then_reports_active() {
+        let cfg = config();
+        let host = &cfg.hosts[0];
+        let demo = DemoCaller::default();
+        let unit = Request::UnitStatus {
+            unit: "php-fpm.service".into(),
+        };
+        let ask = |req: Request| {
+            let (demo, cfg) = (&demo, &cfg);
+            async move { demo.call(host, cfg, &req).await.unwrap() }
+        };
+        let before = ask(unit.clone()).await.data.unwrap();
+        assert_eq!(before["ActiveState"], "failed");
+        let restart = ask(Request::RestartUnit {
+            unit: "php-fpm.service".into(),
+        })
+        .await;
+        assert!(restart.ok, "{restart:?}");
+        assert_eq!(restart.data.as_ref().unwrap()["done"], true);
+        let after = ask(unit).await.data.unwrap();
+        assert_eq!(after["ActiveState"], "active");
+        let overview = ask(Request::Overview).await.data.unwrap();
+        assert_eq!(overview["failed_units"], json!([]));
+        // another machine's unit was not restarted
+        let other = Host {
+            name: "elsewhere".into(),
+            ..host.clone()
+        };
+        let req = Request::UnitStatus {
+            unit: "php-fpm.service".into(),
+        };
+        let theirs = demo.call(&other, &cfg, &req).await.unwrap().data.unwrap();
+        assert_eq!(theirs["ActiveState"], "failed");
     }
 
     #[test]
