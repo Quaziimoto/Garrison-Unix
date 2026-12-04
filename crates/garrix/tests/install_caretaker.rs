@@ -535,7 +535,7 @@ fn model_checksum_mismatch_installs_nothing() {
 #[test]
 fn too_little_space_stops_before_download() {
     let i = Install::new("space").env("GARRIX_FREE_KB", "100000");
-    // a stale half download is removed before the space is measured
+    // a half download is kept for the next run to resume
     let part = i.path(&format!("{MODEL}.part"));
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, "half a model").unwrap();
@@ -543,12 +543,12 @@ fn too_little_space_stops_before_download() {
     assert!(!r.ok, "{}", r.stdout);
     assert!(
         r.stderr
-            .contains("the model needs about 1.5 GB free in /usr/local/share; only 97 MB free"),
+            .contains("the rest of the model download needs about 1421 MB free in /usr/local/share; only 97 MB free"),
         "{}",
         r.stderr
     );
     assert!(!i.path(MODEL).exists());
-    assert!(!i.path(&format!("{MODEL}.part")).exists());
+    assert_eq!(std::fs::read_to_string(&part).unwrap(), "half a model");
     assert!(i.path("/usr/local/bin/garrix").exists());
     // checked before llama.cpp (maybe a half-hour build) ...
     assert!(
@@ -822,4 +822,126 @@ fn fifo_public_key_does_not_hang() {
     assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
     assert!(r.stderr.contains("isn't a plain file"), "{}", r.stderr);
     assert!(!r.stdout.contains("--outpost"), "{}", r.stdout);
+}
+
+// --- A dropped model download goes on where it stopped
+
+/// A source whose first bytes differ from the half download already there: only a resumed
+/// download ends with the checksum asked for (a fresh one would get the source's head).
+fn resume_source(i: &Install) -> (String, String) {
+    let src = i.path("source.gguf");
+    std::fs::write(&src, "AAAAAAAA and the rest of the model\n").unwrap();
+    let want = i.path("want.gguf");
+    std::fs::write(&want, "GGUF fak and the rest of the model\n").unwrap();
+    (format!("file://{}", src.display()), sha256(&want))
+}
+
+#[test]
+fn the_next_run_resumes_a_half_download() {
+    let i = Install::new("resume-next");
+    let (url, sha) = resume_source(&i);
+    let part = i.path(&format!("{MODEL}.part"));
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, "GGUF fak").unwrap();
+    let i = i
+        .env("GARRIX_MODEL_URL", &url)
+        .env("GARRIX_MODEL_SHA256", &sha);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("Resuming the model download"),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(i.path(MODEL)).unwrap(),
+        "GGUF fak and the rest of the model\n"
+    );
+    assert!(!part.exists());
+}
+
+/// curl stops halfway (exit 18, a dropped connection): the same run goes on from there.
+#[test]
+fn a_dropped_connection_is_resumed_in_the_same_run() {
+    let i = Install::new("resume-drop");
+    let (url, sha) = resume_source(&i);
+    let bin = i.path("fakebin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let count = i.path("model-curls");
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v curl"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let fake = bin.join("curl");
+    std::fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+case "$*" in *source.gguf*) ;; *) exec {real} "$@" ;; esac
+n=$(cat {count} 2>/dev/null || echo 0); echo $((n + 1)) > {count}
+if [ "$n" = 0 ]; then
+  out=; prev=
+  for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+  printf 'GGUF fak' >> "$out"
+  exit 18
+fi
+exec {real} "$@"
+"#,
+            real = real.trim(),
+            count = count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let i = i
+        .env("GARRIX_MODEL_URL", &url)
+        .env("GARRIX_MODEL_SHA256", &sha)
+        .env("PATH", &path);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(std::fs::read_to_string(&count).unwrap().trim(), "2");
+    assert!(
+        r.stdout.contains("Resuming the model download"),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(i.path(MODEL)).unwrap(),
+        "GGUF fak and the rest of the model\n"
+    );
+}
+
+#[test]
+fn too_little_space_for_a_fresh_download_names_the_whole_size() {
+    let i = Install::new("space-fresh").env("GARRIX_FREE_KB", "100000");
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(
+        r.stderr
+            .contains("the model needs about 1.5 GB free in /usr/local/share; only 97 MB free"),
+        "{}",
+        r.stderr
+    );
+}
+
+/// A half download longer than the file it claims to be part of can't be resumed (curl
+/// refuses the range): it starts again from nothing instead of failing every run.
+#[test]
+fn a_half_download_that_cannot_go_on_starts_again() {
+    let i = Install::new("resume-restart");
+    let part = i.path(&format!("{MODEL}.part"));
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, "much longer than the fake model is").unwrap();
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("starting it again"), "{}", r.stderr);
+    assert_eq!(
+        std::fs::read_to_string(i.path(MODEL)).unwrap(),
+        "GGUF fake model\n"
+    );
 }
