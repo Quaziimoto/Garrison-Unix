@@ -27,7 +27,9 @@ OUTPOST_KEY=""; OUTPOST_REMOVE=0; CARETAKER=0
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
-die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+# DIE_HINT: what to do next, added to every error while it's set
+DIE_HINT=""
+die() { printf '\033[31merror:\033[0m %s%s\n' "$*" "$DIE_HINT" >&2; exit 1; }
 # commands that change the running system; staging (--root) only prints them
 sys() { if [ -n "$ROOT" ]; then echo "   (staging, skipped) $*"; else "$@"; fi; }
 
@@ -242,12 +244,13 @@ setup_journals() {
 
 uninstall() {
   say "Removing Garrix"
-  for u in garrix-kiosk garrix; do
+  for u in garrix-kiosk garrix-model garrix; do
     sys systemctl disable --now "$u" 2>/dev/null || true
   done
   rm -f "$ROOT$BIN" "$ROOT$UNIT" "$ROOT/etc/systemd/system/garrix-kiosk.service" \
-    "$ROOT/usr/local/bin/garrix-kiosk" "$ROOT/etc/pam.d/cage"
-  rm -rf "$ROOT$SHARE"
+    "$ROOT/usr/local/bin/garrix-kiosk" "$ROOT/etc/pam.d/cage" "$ROOT$MODEL_UNIT"
+  # the caretaker's model and llama.cpp; its key is in $STATE (kept unless --purge)
+  rm -rf "$ROOT$SHARE" "$ROOT$LLAMA_DIR" "$ROOT$LLAMA_DIR.new" "$ROOT$MODEL_DIR"
   sys systemctl daemon-reload
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$ROOT$ETC" "$ROOT$STATE"
@@ -276,6 +279,14 @@ summary() {
     echo "   On each machine that should send its errors here:"
     echo "   curl -fsSL https://raw.githubusercontent.com/$REPO/main/deploy/send-errors.sh | sudo sh -s -- $ip"
   fi
+  if [ "$CARETAKER" -eq 1 ]; then
+    echo
+    echo "   Caretaker: on (fixes off; see \"Caretaker fixes\" in the README)"
+    echo "   Ask it:    garrix ask \"is anything wrong?\""
+    echo "   On each machine it may look after:"
+    echo "   curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sudo sh -s -- --outpost \"$(cat "$ROOT$CARETAKER_KEY.pub")\""
+    echo "   then set outpost = true on that [[host]] in $ETC/garrix.toml"
+  fi
 }
 
 # --- Caretaker: the local model (llama.cpp's llama-server) -------------------------------
@@ -287,6 +298,10 @@ LLAMA_SHA256_X64=ab5837cca2317cfb7ecb5f85b550934e7355cd9df74cdde6e106581457034db
 LLAMA_DIR=/usr/local/lib/garrix-llama
 MODEL_URL=https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf
 MODEL_SHA256=aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+MODEL_BYTES=1280835840
+MODEL_DIR=/usr/local/share/garrix-model
+MODEL=$MODEL_DIR/model.gguf
+CARETAKER_KEY=$STATE/caretaker_key
 MODEL_UNIT=/etc/systemd/system/garrix-model.service
 CARETAKER_ARCH_MSG="the caretaker needs a 64-bit OS (aarch64 or x86_64)"
 
@@ -374,7 +389,7 @@ llama_source() {
   lsrc="$WORK/llama.cpp"
   lrepo="https://github.com/ggml-org/llama.cpp.git"
   if command -v apt-get >/dev/null 2>&1; then
-    sys apt-get install -y build-essential cmake git libssl-dev
+    sys apt-get install -y build-essential cmake git libssl-dev || die "couldn't install the llama.cpp build tools"
   fi
   # static libraries: a shared build would point its RPATH at $WORK, which is deleted
   set -- -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
@@ -429,7 +444,95 @@ install_llama() {
 install_model_unit() {
   mkdir -p "$ROOT$(dirname $MODEL_UNIT)"
   install -m 644 "$SRC/deploy/garrix-model.service" "$ROOT$MODEL_UNIT"
+}
+
+# free KB on the filesystem that will hold $1 (which may not exist yet)
+free_kb() {
+  if [ -n "${GARRIX_FREE_KB:-}" ]; then echo "$GARRIX_FREE_KB"; return; fi
+  d="$1"
+  while [ ! -d "$d" ]; do d=$(dirname "$d"); done
+  df -Pk "$d" | awk 'NR == 2 { print $4 }'
+}
+
+install_model() {
+  mwant=$(model_sha)
+  if [ -f "$ROOT$MODEL" ] && [ "$(sha256sum "$ROOT$MODEL" | cut -d' ' -f1)" = "$mwant" ]; then
+    say "The model is already in place ($MODEL)"
+    return
+  fi
+  mneed=$((MODEL_BYTES / 1024 + 200 * 1024))
+  mfree=$(free_kb "$ROOT$MODEL_DIR")
+  case "$mfree" in ''|*[!0-9]*) die "can't tell how much space is free for $MODEL_DIR" ;; esac
+  if [ "$mfree" -lt "$mneed" ]; then
+    die "the model needs about 1.5 GB free in $(dirname $MODEL_DIR); only $((mfree / 1024)) MB free"
+  fi
+  command -v curl >/dev/null 2>&1 || die "curl is needed to download the model"
+  murl="${GARRIX_MODEL_URL:-$MODEL_URL}"
+  mkdir -p "$ROOT$MODEL_DIR"
+  chmod 755 "$ROOT$MODEL_DIR"
+  say "Downloading the model (Qwen3.5-2B, about 1.3 GB)"
+  if ! curl -fL --retry 3 -o "$ROOT$MODEL.part" "$murl"; then
+    rm -f "$ROOT$MODEL.part"
+    die "can't download the model"
+  fi
+  mgot=$(sha256sum "$ROOT$MODEL.part" | cut -d' ' -f1)
+  if [ "$mgot" != "$mwant" ]; then
+    rm -f "$ROOT$MODEL.part"
+    die "checksum mismatch for the model download"
+  fi
+  mv "$ROOT$MODEL.part" "$ROOT$MODEL"
+  chmod 644 "$ROOT$MODEL"
+  say "Installed the model in $MODEL"
+}
+
+# The key the caretaker reaches outposts with. Outposts trust it: never replace it.
+setup_caretaker_key() {
+  key="$ROOT$CARETAKER_KEY"
+  if [ -f "$key" ]; then
+    say "Keeping the caretaker key $CARETAKER_KEY"
+    if [ ! -f "$key.pub" ]; then
+      ssh-keygen -y -f "$key" > "$key.pub" || die "can't read the caretaker key $CARETAKER_KEY"
+      chmod 644 "$key.pub"
+    fi
+    return
+  fi
+  command -v ssh-keygen >/dev/null 2>&1 || die "making the caretaker key needs ssh-keygen (apt-get install openssh-client)"
+  mkdir -p "$(dirname "$key")"
+  ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null || die "ssh-keygen failed"
+  chmod 600 "$key"
+  chmod 644 "$key.pub"
+  sys chown garrix:garrix "$key" "$key.pub"
+  say "Made the caretaker key $CARETAKER_KEY"
+}
+
+caretaker_on() {
+  cfg="$ROOT$ETC/garrix.toml"
+  "$ROOT$BIN" caretaker-on -c "$cfg"
+  # written by root: give them back to the service user, so the settings page can save
+  sys chown garrix:garrix "$cfg"
+  if [ -f "$cfg.bak" ]; then sys chown garrix:garrix "$cfg.bak"; fi
+}
+
+start_model() {
   sys systemctl daemon-reload
+  sys systemctl enable garrix-model
+  mlog="Check: journalctl -u garrix-model -n 50"
+  if ! sys systemctl restart garrix-model; then
+    warn "the model didn't start; Garrix keeps working without it. $mlog"
+    return
+  fi
+  [ -n "$ROOT" ] && return
+  say "Waiting for the model to load (up to 3 minutes)"
+  waited=0
+  while [ "$waited" -lt 180 ]; do
+    if curl -fs http://127.0.0.1:8081/health >/dev/null 2>&1; then
+      say "the model is up"
+      return
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  warn "the model didn't answer within 3 minutes; Garrix keeps working without it. $mlog"
 }
 
 # --- Outposts: let the Pi's caretaker reach this machine -------------------------------
@@ -618,11 +721,18 @@ main() {
   setup_user
   setup_config
   [ "$JOURNALS" -eq 1 ] && setup_journals
-  start_service
   if [ "$CARETAKER" -eq 1 ]; then
+    # Garrix is installed but not yet restarted: after any error here, a re-run is the fix
+    DIE_HINT=" (Garrix itself is installed; once that's sorted, run the same command again)"
     install_llama
     install_model_unit
+    install_model
+    setup_caretaker_key
+    DIE_HINT=""
+    caretaker_on
   fi
+  start_service
+  [ "$CARETAKER" -eq 1 ] && start_model
   [ "$KIOSK" -eq 1 ] && setup_kiosk
   summary
 }

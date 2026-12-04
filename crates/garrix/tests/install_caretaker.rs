@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `install.sh --caretaker`, staged with `--root` into a temp dir. Every download is a
 //! `file://` fake built here: these tests never reach the network.
+use garrix_core::config::Config;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -274,6 +276,7 @@ fn llama_checksum_mismatch_installs_nothing() {
     assert!(!r.ok, "{}", r.stdout);
     assert!(r.stderr.contains("checksum mismatch"), "{}", r.stderr);
     assert!(!i.path("/usr/local/lib/garrix-llama").exists());
+    assert!(!i.path("/usr/local/lib/garrix-llama.new").exists());
 }
 
 #[test]
@@ -378,4 +381,175 @@ fn caretaker_conflicts_with_outpost_and_uninstall() {
         );
         assert!(!i.path("/usr/local/bin/garrix").exists());
     }
+}
+
+const MODEL: &str = "/usr/local/share/garrix-model/model.gguf";
+const KEY: &str = "/var/lib/garrix/caretaker_key";
+
+fn mode(p: &Path) -> u32 {
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+fn missing_url(i: &Install, name: &str) -> String {
+    format!("file://{}", i.path(&format!("/nowhere/{name}")).display())
+}
+
+#[test]
+fn caretaker_install_end_to_end() {
+    let i = Install::new("e2e");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+
+    let model = i.path(MODEL);
+    assert_eq!(
+        std::fs::read_to_string(&model).unwrap(),
+        "GGUF fake model\n"
+    );
+    assert_eq!(mode(&model), 0o644);
+    assert_eq!(mode(model.parent().unwrap()), 0o755);
+    assert!(!i.path(&format!("{MODEL}.part")).exists());
+
+    let key = i.path(KEY);
+    let public = i.path(&format!("{KEY}.pub"));
+    assert_eq!(mode(&key), 0o600);
+    assert_eq!(mode(&public), 0o644);
+
+    let cfg = Config::load(&i.path("/etc/garrix/garrix.toml")).unwrap();
+    assert!(cfg.caretaker.enabled && !cfg.caretaker.fixes);
+
+    let public = std::fs::read_to_string(&public).unwrap();
+    let public = public.trim();
+    assert!(public.starts_with("ssh-ed25519 "), "{public}");
+    assert!(
+        r.stdout.contains(&format!("--outpost \"{public}\"")),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("set outpost = true"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("Caretaker: on (fixes off;"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains("garrix ask \"is anything wrong?\""),
+        "{}",
+        r.stdout
+    );
+    // Garrix (re)starts once, after the caretaker is on
+    assert_eq!(
+        r.stdout.matches("systemctl enable --now garrix\n").count(),
+        1,
+        "{}",
+        r.stdout
+    );
+    let on = r.stdout.find("caretaker on in").expect(&r.stdout);
+    let start = r.stdout.find("Starting Garrix").unwrap();
+    assert!(on < start, "{}", r.stdout);
+    assert!(
+        r.stdout.contains("systemctl restart garrix-model"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn rerun_keeps_key_and_skips_downloads() {
+    let i = Install::new("rerun");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let key = std::fs::read(i.path(KEY)).unwrap();
+
+    let model_url = missing_url(&i, "model.gguf");
+    let llama_url = missing_url(&i, "llama");
+    let i = i
+        .env("GARRIX_MODEL_URL", &model_url)
+        .env("GARRIX_LLAMA_URL", &llama_url);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(std::fs::read(i.path(KEY)).unwrap(), key);
+    assert!(r.stdout.contains("already installed"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("model is already in place"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn interrupted_model_download_is_not_used() {
+    let i = Install::new("interrupted");
+    let part = i.path(&format!("{MODEL}.part"));
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, "half a model").unwrap();
+    let bad = missing_url(&i, "model.gguf");
+    let good = fakes().model_url.clone();
+
+    let i = i.env("GARRIX_MODEL_URL", &bad);
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(
+        r.stderr.contains("run the same command again"),
+        "{}",
+        r.stderr
+    );
+    assert!(!i.path(MODEL).exists());
+
+    let i = i.env("GARRIX_MODEL_URL", &good);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(
+        std::fs::read_to_string(i.path(MODEL)).unwrap(),
+        "GGUF fake model\n"
+    );
+}
+
+#[test]
+fn model_checksum_mismatch_installs_nothing() {
+    let i = Install::new("model-mismatch").env("GARRIX_MODEL_SHA256", &"0".repeat(64));
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(r.stderr.contains("checksum mismatch"), "{}", r.stderr);
+    assert!(!i.path(MODEL).exists());
+    assert!(!i.path(&format!("{MODEL}.part")).exists());
+}
+
+#[test]
+fn too_little_space_stops_before_download() {
+    let i = Install::new("space").env("GARRIX_FREE_KB", "100000");
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(
+        r.stderr
+            .contains("the model needs about 1.5 GB free in /usr/local/share; only 97 MB free"),
+        "{}",
+        r.stderr
+    );
+    assert!(!i.path(MODEL).exists());
+    assert!(!i.path(&format!("{MODEL}.part")).exists());
+    assert!(i.path("/usr/local/bin/garrix").exists());
+}
+
+#[test]
+fn uninstall_removes_the_caretaker() {
+    let i = Install::new("uninstall");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let i = i.args(&["--uninstall"]);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("systemctl disable --now garrix-model"),
+        "{}",
+        r.stdout
+    );
+    assert!(!i.path("/etc/systemd/system/garrix-model.service").exists());
+    assert!(!i.path("/usr/local/lib/garrix-llama").exists());
+    assert!(!i.path("/usr/local/share/garrix-model").exists());
+    assert!(i.path(KEY).exists());
+
+    let i = i.args(&["--uninstall", "--purge"]);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(!i.path(KEY).exists());
 }
