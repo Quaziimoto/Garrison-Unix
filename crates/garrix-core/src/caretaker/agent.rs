@@ -2,7 +2,8 @@
 //! The agent loop: the model asks for tools, Garrix runs them, until it answers.
 //!
 //! Every outcome is a [`ChatEvent`]; when the client leaves, the loop stops at once and
-//! drops whatever model request or tool call is in flight.
+//! drops whatever model request or read is in flight. A fix call already sent is let
+//! finish, whether the client left or the deadline passed.
 use std::time::Duration;
 
 use serde_json::Value;
@@ -11,8 +12,9 @@ use tokio::time::Instant;
 
 use crate::caretaker::model::Role;
 use crate::caretaker::model::{Message, Model, ModelError, ToolCall, Turn};
+use crate::caretaker::records::call_target;
 use crate::caretaker::toolbox::{
-    CUT_MARK, TOOL_RESULT_CHARS, ToolOutcome, Toolbox, cap_to, is_read_tool,
+    CUT_MARK, TOOL_RESULT_CHARS, ToolOutcome, Toolbox, cap_to, is_fix_tool, is_read_tool,
 };
 use crate::config::Caretaker;
 
@@ -66,12 +68,39 @@ impl Limits {
 pub enum ChatEvent {
     /// A tool was called (on `host`, when it got that far).
     Tool { tool: String, host: Option<String> },
+    /// A fix tool was called: what it did, or why not, in one line.
+    Fix { line: String, ok: bool },
     /// A piece of the model's answer.
     Text(String),
     /// The answer is complete.
     Done,
     /// The conversation failed; one plain sentence.
     Error(String),
+}
+
+/// Most characters of a failed fix's reason shown in its line.
+const FIX_REASON_CHARS: usize = 200;
+
+/// The line shown for one fix call: `restarted nginx.service on rhel: ok`, or what it
+/// was and why it did not work, e.g. `restart_unit nginx.service on rhel: refused: …`.
+pub fn fix_line(name: &str, arguments: &str, o: &ToolOutcome) -> String {
+    let asked = serde_json::from_str::<Value>(arguments)
+        .ok()
+        .and_then(|v| v["host"].as_str().map(String::from));
+    let host = o.host.clone().or(asked);
+    let target = call_target(name, host.as_deref(), arguments);
+    if !o.ok {
+        return format!("{target}: {}", cap_to(o.text.clone(), FIX_REASON_CHARS));
+    }
+    let done = match name {
+        "restart_unit" => "restarted",
+        "start_job" => "started",
+        "vacuum_journal" => "vacuumed the journal",
+        _ => "cleaned the package cache",
+    };
+    // the target without its tool name: ` nginx.service on rhel`
+    let rest = target.strip_prefix(name).unwrap_or_default();
+    format!("{done}{rest}: ok")
 }
 
 /// The client left: stop now.
@@ -154,16 +183,37 @@ async fn chat(
                 messages.push(skipped);
                 continue;
             }
-            let outcome: ToolOutcome = tokio::select! {
-                o = tools.call(&c.name, &c.arguments) => o,
-                _ = events.closed() => return Err(Gone),
-                // the call is dropped; the outpost's ssh child is killed with it
-                _ = tokio::time::sleep_until(limits.deadline) => {
-                    return send(events, ChatEvent::Error(OUT_OF_TIME.into())).await;
+            let fix = is_fix_tool(&c.name);
+            let outcome: ToolOutcome = if fix {
+                // a fix once sent is never cancelled: the outpost's own timeouts bound
+                // it. The chat runs in its own task, so leaving does not drop it either.
+                tools.call(&c.name, &c.arguments).await
+            } else {
+                tokio::select! {
+                    o = tools.call(&c.name, &c.arguments) => o,
+                    _ = events.closed() => return Err(Gone),
+                    // the read is dropped; the outpost's ssh child is killed with it
+                    _ = tokio::time::sleep_until(limits.deadline) => {
+                        return send(events, ChatEvent::Error(OUT_OF_TIME.into())).await;
+                    }
                 }
             };
-            // refused and unknown names are answered for the model, not shown as calls
-            if is_read_tool(&c.name) {
+            if fix {
+                // every fix call is shown, refused or not
+                let line = fix_line(&c.name, &c.arguments, &outcome);
+                send(
+                    events,
+                    ChatEvent::Fix {
+                        line,
+                        ok: outcome.ok,
+                    },
+                )
+                .await?;
+                if Instant::now() >= limits.deadline {
+                    return send(events, ChatEvent::Error(OUT_OF_TIME.into())).await;
+                }
+            } else if is_read_tool(&c.name) {
+                // unknown names are answered for the model, not shown as calls
                 send(
                     events,
                     ChatEvent::Tool {
@@ -749,7 +799,15 @@ mod tests {
         let events = run(&model, 8).await;
         assert_eq!(
             events,
-            vec![rhel_tool("homelab_status"), text("done"), ChatEvent::Done]
+            vec![
+                ChatEvent::Fix {
+                    line: "restarted on rhel: ok".into(),
+                    ok: true
+                },
+                rhel_tool("homelab_status"),
+                text("done"),
+                ChatEvent::Done
+            ]
         );
         // the model still gets a result for every call
         let calls = model.calls();
@@ -759,6 +817,212 @@ mod tests {
             .filter_map(|m| m.tool_call_id.as_deref())
             .collect();
         assert_eq!(results, vec!["a", "b", "c"]);
+    }
+
+    /// A fix tool that answers as told after `delay`, and notes when it finished.
+    struct FixTools {
+        delay: Duration,
+        ok: bool,
+        text: &'static str,
+        finished: Arc<AtomicBool>,
+    }
+
+    impl Toolbox for FixTools {
+        async fn call(&self, _name: &str, _arguments: &str) -> ToolOutcome {
+            tokio::time::sleep(self.delay).await;
+            self.finished.store(true, Ordering::SeqCst);
+            ToolOutcome {
+                host: self.ok.then(|| "rhel".into()),
+                ok: self.ok,
+                text: self.text.into(),
+            }
+        }
+    }
+
+    fn fix_tools(delay: Duration, ok: bool, text: &'static str) -> FixTools {
+        FixTools {
+            delay,
+            ok,
+            text,
+            finished: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn fix_call(id: &str, name: &str, args: Value) -> Turn {
+        Turn {
+            content: String::new(),
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+            }],
+        }
+    }
+
+    /// Runs a chat with `tools` until it ends, dropping the receiver after `leave`
+    /// when given; returns the events received.
+    async fn run_with(
+        model: &FakeModel,
+        tools: &impl Toolbox,
+        limits: Limits,
+        leave: Option<Duration>,
+    ) -> Vec<ChatEvent> {
+        let (tx, mut rx) = mpsc::channel(64);
+        let schemas = schema();
+        let chat = run_chat(
+            model,
+            tools,
+            &schemas,
+            "SYS".into(),
+            vec![Message::user("fix rhel")],
+            limits,
+            &tx,
+        );
+        let mut out = Vec::new();
+        match leave {
+            Some(after) => {
+                let gone = async {
+                    tokio::time::sleep(after).await;
+                    drop(rx);
+                };
+                tokio::join!(chat, gone);
+            }
+            None => {
+                chat.await;
+                drop(tx);
+                while let Some(e) = rx.recv().await {
+                    out.push(e);
+                }
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn fix_calls_are_shown_with_their_result() {
+        let args = serde_json::json!({"host": "rhel", "unit": "nginx"});
+        let model = FakeModel::scripted(vec![
+            Ok(fix_call("a", "restart_unit", args.clone())),
+            Ok(answer("restarted")),
+        ]);
+        let tools = fix_tools(Duration::ZERO, true, "{}");
+        let events = run_with(&model, &tools, limits(8), None).await;
+        assert_eq!(
+            events,
+            vec![
+                ChatEvent::Fix {
+                    line: "restarted nginx.service on rhel: ok".into(),
+                    ok: true
+                },
+                text("restarted"),
+                ChatEvent::Done
+            ]
+        );
+        // a refusal is shown too, with its reason
+        let model = FakeModel::scripted(vec![
+            Ok(fix_call("a", "restart_unit", args)),
+            Ok(fix_call(
+                "b",
+                "vacuum_journal",
+                serde_json::json!({"host": "pi"}),
+            )),
+            Ok(answer("could not")),
+        ]);
+        let tools = fix_tools(Duration::ZERO, false, "refused: fixes are turned off");
+        let events = run_with(&model, &tools, limits(8), None).await;
+        assert_eq!(
+            &events[..2],
+            &[
+                ChatEvent::Fix {
+                    line: "restart_unit nginx.service on rhel: refused: fixes are turned off"
+                        .into(),
+                    ok: false
+                },
+                ChatEvent::Fix {
+                    line: "vacuum_journal on pi: refused: fixes are turned off".into(),
+                    ok: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn fix_lines() {
+        let ok = |host: &str| ToolOutcome {
+            host: Some(host.into()),
+            ok: true,
+            text: "{}".into(),
+        };
+        let line = |name: &str, args: Value| fix_line(name, &args.to_string(), &ok("nas"));
+        assert_eq!(
+            line(
+                "start_job",
+                serde_json::json!({"host": "nas", "unit": "backup"})
+            ),
+            "started backup.service on nas: ok"
+        );
+        assert_eq!(
+            line("vacuum_journal", serde_json::json!({"host": "nas"})),
+            "vacuumed the journal on nas: ok"
+        );
+        assert_eq!(
+            line("clean_package_cache", serde_json::json!({"host": "nas"})),
+            "cleaned the package cache on nas: ok"
+        );
+        let failed = ToolOutcome {
+            host: Some("nas".into()),
+            ok: false,
+            text: format!("error: {}", "x".repeat(500)),
+        };
+        let l = fix_line("vacuum_journal", "not json", &failed);
+        assert!(l.starts_with("vacuum_journal on nas: error: xxx"), "{l}");
+        assert!(l.chars().count() < 260, "{l}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_does_not_cancel_a_sent_fix() {
+        let model = FakeModel::scripted(vec![Ok(fix_call(
+            "a",
+            "restart_unit",
+            serde_json::json!({"host": "rhel", "unit": "nginx"}),
+        ))]);
+        let tools = fix_tools(Duration::from_secs(30), true, "{}");
+        let l = Limits {
+            max_steps: 8,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let events = run_with(&model, &tools, l, None).await;
+        assert!(
+            tools.finished.load(Ordering::SeqCst),
+            "the fix ran to its end"
+        );
+        assert_eq!(
+            events,
+            vec![
+                ChatEvent::Fix {
+                    line: "restarted nginx.service on rhel: ok".into(),
+                    ok: true
+                },
+                ChatEvent::Error(OUT_OF_TIME.into())
+            ]
+        );
+        assert_eq!(model.calls().len(), 1, "no turn after the deadline");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_does_not_cancel_a_sent_fix() {
+        let model = FakeModel::scripted(vec![Ok(fix_call(
+            "a",
+            "restart_unit",
+            serde_json::json!({"host": "rhel", "unit": "nginx"}),
+        ))]);
+        let tools = fix_tools(Duration::from_secs(30), true, "{}");
+        run_with(&model, &tools, limits(8), Some(Duration::from_secs(1))).await;
+        assert!(
+            tools.finished.load(Ordering::SeqCst),
+            "the fix ran to its end"
+        );
+        assert_eq!(model.calls().len(), 1, "no turn after the client left");
     }
 
     #[tokio::test]

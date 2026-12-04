@@ -35,6 +35,11 @@
     return host ? `looking at ${tool} on ${host}…` : `looking at ${tool}…`;
   }
 
+  /** A fix call the caretaker made: its line, and a class that marks one that did not work. */
+  function fixLine({ line, ok }) {
+    return { text: line || "a fix was called", cls: ok ? "chat-tool chat-fix" : "chat-tool chat-fix bad" };
+  }
+
   /** History after a turn. Only "done" keeps the exchange; "error" and "ended" leave no trace. */
   function settle(history, userText, answer, outcome) {
     if (outcome !== "done") return history.slice();
@@ -43,7 +48,7 @@
     return next;
   }
 
-  const api = { parseSse, trimHistory, toolLine, settle };
+  const api = { parseSse, trimHistory, toolLine, fixLine, settle };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CM = api;
 })(typeof window !== "undefined" ? window : globalThis);

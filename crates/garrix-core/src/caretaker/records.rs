@@ -443,6 +443,21 @@ fn logged_unit(args: &str) -> Option<String> {
     Some(normal_unit(v.get("unit")?.as_str()?))
 }
 
+/// What a call acted on, from its tool, host and arguments: `restart_unit
+/// nginx.service on nas`; the unit only when the arguments name one.
+pub fn call_target(tool: &str, host: Option<&str>, args: &str) -> String {
+    let mut s = tool.to_string();
+    if let Some(u) = logged_unit(args) {
+        s.push(' ');
+        s.push_str(&u);
+    }
+    if let Some(h) = host {
+        s.push_str(" on ");
+        s.push_str(h);
+    }
+    s
+}
+
 /// The recap shown on the wall and CLI, built only from what was recorded.
 pub fn recap_text(inc: &Incident, actions: &[Action]) -> String {
     let word = match inc.outcome {

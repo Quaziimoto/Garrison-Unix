@@ -178,6 +178,13 @@ impl Client {
                             None => eprintln!("· looking at {tool}"),
                         }
                     }
+                    "fix" => {
+                        if open_line {
+                            println!();
+                            open_line = false;
+                        }
+                        eprintln!("{}", fix_note(&v));
+                    }
                     "done" => {
                         if open_line {
                             println!();
@@ -202,6 +209,11 @@ impl Client {
         }
         bail!("the connection to Garrix closed before the answer finished")
     }
+}
+
+/// How `garrix ask` shows a fix call: `· restarted nginx.service on rhel: ok`.
+pub fn fix_note(v: &serde_json::Value) -> String {
+    format!("· {}", v["line"].as_str().unwrap_or("a fix was called"))
 }
 
 /// Splits Server-Sent Events: the complete events in `buf` as (name, data), and what is left
@@ -436,6 +448,13 @@ mod tests {
             recap: recap.map(String::from),
             done_at: None,
         }
+    }
+
+    #[test]
+    fn fix_notes() {
+        let v = serde_json::json!({"line": "restarted nginx.service on rhel: ok", "ok": true});
+        assert_eq!(fix_note(&v), "· restarted nginx.service on rhel: ok");
+        assert_eq!(fix_note(&serde_json::json!({})), "· a fix was called");
     }
 
     #[test]
