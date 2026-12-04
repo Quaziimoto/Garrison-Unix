@@ -10,7 +10,8 @@ evaluation set). Plan: `docs/superpowers/plans/2026-12-03-caretaker-4-fixes.md`.
   `ls -ld /var/lib/garrix-outpost /var/lib/garrix-outpost/.ssh` shows `root root`, and that
   the Pi can still call `overview`
   (`sudo -u garrix garrix -c /etc/garrix/garrix.toml outpost-call <host> overview`).
-- On the Pi with the model: run `garrix eval` (see README, "Caretaker fixes"; a full run can
+- On the Pi with the model (now unblocked: `install.sh --caretaker` sets it up; see part 5
+  follow-ups): run `garrix eval` (see README, "Caretaker fixes"; a full run can
   take up to about 120 minutes). Turn `[caretaker] fixes = true` on only when it passes, plus
   a week of suggestions on the wall that look right.
 

@@ -24,7 +24,8 @@ servers, teams, repos and feeds.
 - `--receive-journals`: other machines can send their errors here. The installer
   prints the one line to run on each of them:
   `curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/deploy/send-errors.sh | sudo sh -s -- <this machine>`
-- Leave both out for just the service (e.g. on a desk machine, add `--local-only`).
+- `--caretaker`: also set up the caretaker's local model (see "Caretaker model").
+- Leave `--kiosk` and `--receive-journals` out for just the service (e.g. on a desk machine, add `--local-only`).
 - Run the same command again to upgrade; your settings, token and history stay.
   `--uninstall` removes it (`--uninstall --purge` also the settings and history).
 - No release for your machine, or you want the latest code: clone the repo and
@@ -236,9 +237,11 @@ mount or socket is refused. The outpost asks systemd what a
 name really is first, so an alias of one of these is refused too. Every request is logged to the machine's journal (`journalctl -t garrix-outpost`).
 It is a separate key from the one used for SSH stats.
 
-1. On the Pi, make the caretaker key once (later the installer will do this):
+1. On the Pi, the line to use is the one `install.sh --caretaker` printed at the end
+   (it also made the key). To see it again, or to make the key by hand:
 
    ```sh
+   # only if /var/lib/garrix/caretaker_key doesn't exist yet
    sudo -u garrix ssh-keygen -t ed25519 -N '' -C garrix-caretaker -f /var/lib/garrix/caretaker_key
    cat /var/lib/garrix/caretaker_key.pub
    ```
@@ -285,36 +288,91 @@ off, stopped or crashes, the wall keeps working; only the chat says the model is
 **The caretaker looks, and fixes only when you let it.** It reads Garrix's state and asks
 the outposts questions. It changes nothing unless you turn fixes on (see "Caretaker
 fixes"). Answers are slow on a Pi 5 (an estimate, not measured: roughly 10 to 60 seconds,
-longer when it looks at several machines). Part 5 will add `install.sh --caretaker`; until then, set it up by hand.
+longer when it looks at several machines).
 
 **Not verified yet:** the model's tool calling through llama.cpp's Qwen3.5 chat template
 (`--jinja`, and `enable_thinking: false` sent with each request) has not been tried on the
 real Pi. Please run the first `garrix ask` below and report what happens.
 
-1. Get a `llama-server` binary for arm64 into `/usr/local/bin`. Either download the
-   Linux arm64 build from the llama.cpp releases page (github.com/ggml-org/llama.cpp,
-   "Releases"; pick the asset for your Pi's OS, and check it ships `llama-server`), or
-   build it on the Pi (see "Build" in the llama.cpp README). Then:
+### Install it
 
-   ```sh
-   sudo install -m 755 path/to/llama-server /usr/local/bin/llama-server
-   llama-server --version
-   ```
+Run the installer with `--caretaker`. Add `--kiosk --receive-journals` if you used them the
+first time:
 
-   If it came from a release archive, its shared libraries (`*.so`) must sit where the
-   binary can find them, for example in `/usr/local/lib` followed by `sudo ldconfig`.
+```sh
+curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/install.sh | sudo sh -s -- --caretaker
+```
 
-2. Put a Qwen3.5-2B GGUF (Q4_K_M quantization, about 1.5 GB) at
-   `/usr/local/share/garrix-model/model.gguf`. Find the repository on Hugging Face yourself
-   (search "Qwen3.5-2B GGUF"; check the file is Q4_K_M) and download it:
+It installs (or upgrades) Garrix as usual and, on a first install, starts it right away, so
+the wall comes up even if a caretaker step fails. It checks there is about 1.5 GB free for
+the model before anything else (and stops if there is less), then:
+
+- puts llama.cpp `b12774` in `/usr/local/lib/garrix-llama/`. The prebuilt release is
+  used when the Pi's glibc is 2.38 or newer (Raspberry Pi OS trixie). On older systems
+  (bookworm has glibc 2.36) it builds that same tag from source instead, which
+  takes about 20 to 30 minutes on a Pi 5 and installs the build tools with `apt-get`.
+  Either way it also installs `libgomp1` and `libssl3` from apt.
+- downloads the Qwen3.5-2B Q4_K_M model (from unsloth on Hugging Face, about 1.3 GB) to
+  `/usr/local/share/garrix-model/model.gguf`.
+- installs and starts the `garrix-model` service, and waits up to 3 minutes for the model
+  to load.
+- makes the caretaker key, `/var/lib/garrix/caretaker_key` (as the `garrix` user).
+- sets `[caretaker] enabled = true` in `/etc/garrix/garrix.toml` (as the `garrix` user,
+  and only if it isn't on already) and restarts Garrix. It never touches `fixes`: they
+  stay off unless you turned them on, and the summary says which.
+
+Both downloads are checked against a pinned sha256 before they are used; a mismatch
+installs nothing. A source build of llama.cpp checks the pinned git commit instead. The
+last lines it prints are how to ask the caretaker something and the `--outpost` line to
+run on each machine it may look at (see "Caretaker outposts").
+
+If a step fails, Garrix itself is already installed (and running). Fix what the error says and run the
+same command again: it skips what is done, upgrades what is old, and keeps the caretaker
+key (the outposts trust it, so it is never replaced). If the model doesn't start, Garrix
+keeps working without it; look at `journalctl -u garrix-model -n 50`.
+
+Then check and ask:
+
+```sh
+curl -s http://127.0.0.1:8081/health
+systemctl show garrix-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
+GARRIX_TOKEN=<the token from /etc/garrix/env> garrix ask "is anything wrong?"
+```
+
+(`garrix ask` talks to `http://127.0.0.1:8080` unless you pass `--url` or set
+`GARRIX_URL`. The answer streams to the terminal and the tools it used go to stderr. You
+can also use the "Ask the caretaker" card on the settings page.)
+
+### Turn it off or remove it
+
+To turn it off: set `enabled = false` (or remove the `[caretaker]` section) in
+`/etc/garrix/garrix.toml` and restart Garrix, then `sudo systemctl disable --now garrix-model`.
+
+`sudo sh install.sh --uninstall` removes the model too: the `garrix-model` service,
+`/usr/local/lib/garrix-llama/` and `/usr/local/share/garrix-model/`, along with Garrix
+itself. It keeps `/etc/garrix` and `/var/lib/garrix`, and with them the caretaker key.
+`--uninstall --purge` removes those as well; the outposts then no longer match a key on
+the Pi, so run `--outpost-remove` on them if you are done with the caretaker.
+
+### By hand
+
+The same thing without `--caretaker`:
+
+1. Get llama.cpp's `llama-server` for arm64: the Linux arm64 build from the releases page
+   (github.com/ggml-org/llama.cpp) or a build on the Pi. Put the whole directory (the
+   binary and its `*.so` files) in `/usr/local/lib/garrix-llama/`, and make sure
+   `/usr/local/lib/garrix-llama/llama-server --version` runs. The unit starts that path.
+   It needs `libgomp.so.1` and `libssl.so.3` from the system.
+
+2. Put a Qwen3.5-2B GGUF (Q4_K_M, about 1.3 GB) at
+   `/usr/local/share/garrix-model/model.gguf`, world-readable (the unit runs as a
+   throwaway user, `DynamicUser`):
 
    ```sh
    sudo mkdir -p /usr/local/share/garrix-model
    sudo curl -fL -o /usr/local/share/garrix-model/model.gguf "<the file's download URL from Hugging Face>"
    sudo chmod 644 /usr/local/share/garrix-model/model.gguf
    ```
-
-   The file must be world-readable: the unit runs as a throwaway user (`DynamicUser`).
 
 3. Install and start the unit:
 
@@ -324,39 +382,15 @@ real Pi. Please run the first `garrix ask` below and report what happens.
    sudo systemctl enable --now garrix-model
    ```
 
-4. Check it. The first start loads the model, so give it a minute:
-
-   ```sh
-   curl -s http://127.0.0.1:8081/health
-   systemctl show garrix-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
-   journalctl -u garrix-model -n 30
-   ```
-
-5. Turn the chat on in `/etc/garrix/garrix.toml`, then
-   restart Garrix:
+4. Turn the chat on in `/etc/garrix/garrix.toml`, then restart Garrix
+   (`sudo systemctl restart garrix`):
 
    ```toml
    [caretaker]
    enabled = true
    ```
 
-   ```sh
-   sudo systemctl restart garrix
-   ```
-
-6. Ask it something (from the Pi, or use the "Ask the caretaker" card on the settings page):
-
-   ```sh
-   GARRIX_TOKEN=<the token from /etc/garrix/env> garrix ask "is anything wrong?"
-   ```
-
-   (It talks to `http://127.0.0.1:8080` unless you pass `--url` or set `GARRIX_URL`.)
-   The answer streams to the terminal and the tools it used go to stderr.
-
-To turn it all off: set `enabled = false` (or remove the `[caretaker]` section) and restart
-Garrix, then `sudo systemctl disable --now garrix-model`. To remove it completely, also
-delete `/etc/systemd/system/garrix-model.service`, `/usr/local/share/garrix-model` and
-`/usr/local/bin/llama-server`.
+5. Check and ask as above. Make the caretaker key as in "Caretaker outposts".
 
 ## Caretaker incidents
 
@@ -517,6 +551,10 @@ For reference, or to do it by hand:
 | `/usr/local/share/garrix/` | example config and the `deploy/` scripts |
 | kiosk (`--kiosk`) | a `kiosk` user, `cage` + Chromium, `/usr/local/bin/garrix-kiosk`, `/etc/pam.d/cage`, `garrix-kiosk.service` |
 | journals (`--receive-journals`) | `systemd-journal-remote` over HTTP on port 19532 (`deploy/pi-journal-remote.sh`) |
+| caretaker (`--caretaker`) | `/usr/local/lib/garrix-llama/` (llama.cpp and a `VERSION` file) |
+| | `/usr/local/share/garrix-model/model.gguf` (the model) |
+| | `/etc/systemd/system/garrix-model.service` |
+| | `/var/lib/garrix/caretaker_key` and `.pub` (owned by `garrix`, the key is mode 600) |
 | outposts (`--outpost KEY`, on other machines) | `/usr/local/bin/garrix`, the `garrix-outpost` user and its `authorized_keys`, `/etc/sudoers.d/garrix-outpost`, `/etc/garrix-outpost/outpost.toml` (see "Caretaker outposts") |
 
 For SSH stats from other servers, give the `garrix` user a key

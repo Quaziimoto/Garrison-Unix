@@ -39,6 +39,8 @@ enum Cmd {
     },
     /// Check the config file and list any mistakes.
     CheckConfig,
+    /// Turn the caretaker on in the config (fixes stay as they are).
+    CaretakerOn,
     /// Write a config: the commented example, or with --starter one for this machine.
     Init {
         #[arg(long)]
@@ -415,6 +417,17 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         },
+        Cmd::CaretakerOn => {
+            let mut cfg = Config::load(&path).map_err(anyhow::Error::from)?;
+            // already on: saving again would drop comments and rotate the user's .bak away
+            if !cfg.caretaker.enabled {
+                cfg.caretaker.enabled = true;
+                cfg.save(&path).map_err(anyhow::Error::from)?;
+            }
+            let fixes = if cfg.caretaker.fixes { "on" } else { "off" };
+            println!("caretaker on in {} (fixes are {fixes})", path.display());
+            Ok(())
+        }
         Cmd::Init {
             force,
             starter,
