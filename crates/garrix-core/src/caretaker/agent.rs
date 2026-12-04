@@ -184,6 +184,10 @@ async fn chat(
                 continue;
             }
             let fix = is_fix_tool(&c.name);
+            if fix && Instant::now() >= limits.deadline {
+                // none is sent once time is up
+                return send(events, ChatEvent::Error(OUT_OF_TIME.into())).await;
+            }
             let outcome: ToolOutcome = if fix {
                 // a fix once sent is never cancelled: the outpost's own timeouts bound
                 // it. The chat runs in its own task, so leaving does not drop it either.
@@ -825,10 +829,12 @@ mod tests {
         ok: bool,
         text: &'static str,
         finished: Arc<AtomicBool>,
+        calls: std::sync::atomic::AtomicUsize,
     }
 
     impl Toolbox for FixTools {
         async fn call(&self, _name: &str, _arguments: &str) -> ToolOutcome {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.delay).await;
             self.finished.store(true, Ordering::SeqCst);
             ToolOutcome {
@@ -845,6 +851,7 @@ mod tests {
             ok,
             text,
             finished: Arc::new(AtomicBool::new(false)),
+            calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1007,6 +1014,84 @@ mod tests {
             ]
         );
         assert_eq!(model.calls().len(), 1, "no turn after the deadline");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_fix_is_sent_after_the_deadline() {
+        let args = serde_json::json!({"host": "rhel", "unit": "nginx"});
+        let mut turn = fix_call("a", "restart_unit", args.clone());
+        turn.tool_calls
+            .extend(fix_call("b", "start_job", args).tool_calls);
+        let model = FakeModel::scripted(vec![Ok(turn)]);
+        let tools = fix_tools(Duration::from_secs(30), true, "{}");
+        let l = Limits {
+            max_steps: 8,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let events = run_with(&model, &tools, l, None).await;
+        let fixes = events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::Fix { .. }))
+            .count();
+        assert_eq!(fixes, 1, "{events:?}");
+        assert_eq!(
+            tools.calls.load(Ordering::SeqCst),
+            1,
+            "the second was never sent"
+        );
+        assert_eq!(events.last(), Some(&ChatEvent::Error(OUT_OF_TIME.into())));
+    }
+
+    /// Answers with a restart, but only after `delay`.
+    struct LateModel {
+        delay: Duration,
+    }
+
+    impl Model for LateModel {
+        async fn turn(
+            &self,
+            _messages: &[Message],
+            _tools: &[Value],
+            _deadline: Instant,
+            _on_text: &mut (dyn FnMut(&str) + Send),
+        ) -> Result<Turn, ModelError> {
+            tokio::time::sleep(self.delay).await;
+            Ok(fix_call(
+                "a",
+                "restart_unit",
+                serde_json::json!({"host": "rhel", "unit": "nginx"}),
+            ))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fix_asked_for_after_the_deadline_is_not_sent() {
+        let model = LateModel {
+            delay: Duration::from_secs(2),
+        };
+        let tools = fix_tools(Duration::ZERO, true, "{}");
+        let (tx, mut rx) = mpsc::channel(64);
+        let schemas = schema();
+        run_chat(
+            &model,
+            &tools,
+            &schemas,
+            "SYS".into(),
+            vec![Message::user("fix rhel")],
+            Limits {
+                max_steps: 8,
+                deadline: Instant::now() + Duration::from_secs(1),
+            },
+            &tx,
+        )
+        .await;
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(e) = rx.recv().await {
+            events.push(e);
+        }
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 0, "{events:?}");
+        assert_eq!(events, vec![ChatEvent::Error(OUT_OF_TIME.into())]);
     }
 
     #[tokio::test(start_paused = true)]
