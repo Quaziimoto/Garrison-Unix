@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Caretaker part 5: follow-ups
+
+Collected at the end of part 5 (`install.sh --caretaker`). Plan:
+`docs/superpowers/plans/2026-12-03-caretaker-5-installer.md`.
+
+## Owner checks on the real Pi
+
+1. Run `install.sh --caretaker` on Pi OS trixie and check the prebuilt path.
+2. Note how long a source build takes on bookworm, if the Pi still runs it.
+3. Check `systemctl status garrix-model`: memory stays under the 3 GB cap.
+4. Run the first `garrix ask`.
+5. Run `garrix eval` (see the part 4 follow-ups).
+
+## Not checked on real hardware
+
+- The real b12774 prebuilt tarball's layout (`llama-b12774/llama-server` inside) is
+  assumed, not checked. The installer stops with "nothing installed" if it differs.
+- The source build uses `-DBUILD_SHARED_LIBS=OFF`. A real static build of b12774 on the Pi
+  hasn't been tried.
+- The README's "Caretaker model" text: llama-server now lives in
+  `/usr/local/lib/garrix-llama/`, not `/usr/local/bin`. Check the README matches what the
+  Pi ends up with.
+
+## Maintenance
+
+- Bumping `LLAMA_TAG` and the model pin is a manual edit of the constants in `install.sh`
+  (tag, commit, both tarball sha256 values, model URL, sha256 and size), with new checksums.
