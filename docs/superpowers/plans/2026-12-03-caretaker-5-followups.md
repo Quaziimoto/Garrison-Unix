@@ -31,9 +31,11 @@ Collected at the end of part 5 (`install.sh --caretaker`). Plan:
 
 - ~~`setup_config` acts as root on paths in the garrix-owned `/etc/garrix`~~ and
   ~~a FIFO `caretaker_key.pub` hangs the installer~~: fixed on branch
-  `install-symlink-safety` (2026-12-04). The starter config is written as garrix,
-  `chown -hR` never follows a link, the env file is moved into a root-only directory
-  before root fixes it (a link or hard-linked file there stops the install), and the key
-  files are used only when they are plain files.
+  `install-symlink-safety` (2026-12-04). The secrets moved to `/etc/garrix.env` (root's
+  own `/etc`; the old `/etc/garrix/env` is only warned about, never read: nothing was
+  installed anywhere yet). The starter config is written as garrix, root chowns only the
+  two directories themselves (`-h`, not recursive), and the key files are used only when
+  they are plain files. A first attempt that moved the env file out and back was dropped
+  in review: `mv` into a garrix-owned directory follows a planted link to a directory.
 - The model download doesn't resume (`curl -C -` was left out on purpose): a dropped
   1.3 GB download starts over on the next run.

@@ -34,7 +34,8 @@ die() { printf '\033[31merror:\033[0m %s%s\n' "$*" "$DIE_HINT" >&2; exit 1; }
 sys() { if [ -n "$ROOT" ]; then echo "   (staging, skipped) $*"; else "$@"; fi; }
 # as the garrix service user: /etc/garrix and /var/lib/garrix are its own, so root must not
 # write there (it would follow any symlink planted in them); staging runs it as the caller
-as_garrix() { if [ -n "$ROOT" ]; then "$@"; else runuser -u garrix -- "$@"; fi; }
+# run as the garrix user, from / (the caller's directory may be root's own)
+as_garrix() { if [ -n "$ROOT" ]; then "$@"; else (cd / && runuser -u garrix -- "$@"); fi; }
 
 parse_args() {
   while [ $# -gt 0 ]; do
@@ -91,14 +92,6 @@ arch() {
 WORK=""; TMP_FILES=""
 cleanup() {
   [ -n "$WORK" ] && rm -rf "$WORK"
-  # never throw Garrix's secrets away: if a run stopped while they were held, say where
-  if [ -n "$ENV_DIR" ]; then
-    if [ -e "$ENV_DIR/env" ] || [ -L "$ENV_DIR/env" ]; then
-      warn "Garrix's env file is in $ENV_DIR/env; move it back to $ROOT$ETC/env"
-    else
-      rmdir "$ENV_DIR" 2>/dev/null || true
-    fi
-  fi
   # half-written outpost files (a dot in the name: sudo never reads them, but don't leave them)
   for f in $TMP_FILES; do rm -f "$f"; done
   return 0
@@ -185,12 +178,14 @@ setup_user() {
   if getent group systemd-journal >/dev/null 2>&1; then sys usermod -aG systemd-journal garrix; fi
 }
 
-# /etc/garrix and /var/lib/garrix belong to the garrix user, who could plant a link there
-# for root to follow. So root never writes, chmods or chowns a path in them directly:
-# Garrix's own files are written as garrix, chown -h never follows a link, and the env
-# file (root's, mode 600) is fixed only after a rename moves it into a root-only directory.
+# /etc/garrix and /var/lib/garrix belong to the garrix user, who could plant links there
+# for root to follow. So root never writes, chmods or chowns anything inside them: it
+# hands over the two directories themselves (chown -h, not recursive: a hard link inside
+# would be followed), Garrix's own files are written as garrix, and the secrets live in
+# /etc/garrix.env, in root's own /etc.
+ENVFILE=/etc/garrix.env
 setup_config() {
-  sys chown -hR garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
+  sys chown -h garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
   cfg="$ROOT$ETC/garrix.toml"
   if [ -f "$cfg" ]; then
     say "Keeping your settings in $ETC/garrix.toml"
@@ -204,26 +199,12 @@ setup_config() {
   setup_env
 }
 
-# a plain file, not a link (a FIFO or a device would hang or worse)
-plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
-there() { [ -e "$1" ] || [ -L "$1" ]; }
-
-ENV_DIR=""
 setup_env() {
-  env="$ROOT$ETC/env"
-  # in /etc (root's, and the same filesystem, so mv is a rename)
-  ENV_DIR=$(mktemp -d "$(dirname "$ROOT$ETC")/.garrix-env.XXXXXX")
-  held="$ENV_DIR/env"
-  if there "$env"; then
-    mv "$env" "$held"
-    if ! plain_file "$held" || [ "$(stat -c %h "$held")" != 1 ]; then
-      mv "$held" "$env"
-      die "$ETC/env isn't a plain file (a link, or linked from elsewhere); Garrix's secrets must be a plain file there. Look at it, remove it (a new token is made) or put the real file back, and run again."
-    fi
-  else
+  env="$ROOT$ENVFILE"
+  if [ ! -f "$env" ]; then
     token=$(head -c 24 /dev/urandom | base64 | tr -d '+/=\n')
     umask 077
-    cat > "$held" <<EOF
+    cat > "$env" <<EOF
 # Secrets for Garrix (read by systemd; keep this file mode 600).
 # Needed to save settings, report errors and acknowledge them from other machines:
 GARRIX_TOKEN=$token
@@ -235,11 +216,17 @@ EOF
     umask 022
     NEW_TOKEN="$token"
   fi
-  chmod 600 "$held"
-  sys chown -h root:root "$held"
-  mv "$held" "$env"
-  rmdir "$ENV_DIR"; ENV_DIR=""
+  chmod 600 "$env"
+  sys chown root:root "$env"
+  # where the secrets used to be (never read: the garrix user owns that directory)
+  if there "$ROOT$ETC/env"; then
+    warn "Garrix's secrets now live in $ENVFILE; copy any tokens you set in $ETC/env into it, then delete $ETC/env"
+  fi
 }
+
+# a plain file, not a link (a FIFO or a device would hang or worse)
+plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
 
 # STARTED: this run already started Garrix (staging can't ask systemctl)
 STARTED=0
@@ -293,11 +280,11 @@ uninstall() {
   rm -rf "$ROOT$SHARE" "$ROOT$LLAMA_DIR" "$ROOT$LLAMA_DIR.new" "$ROOT$MODEL_DIR"
   sys systemctl daemon-reload
   if [ "$PURGE" -eq 1 ]; then
-    rm -rf "$ROOT$ETC" "$ROOT$STATE"
+    rm -rf "$ROOT$ETC" "$ROOT$STATE" "$ROOT$ENVFILE"
     sys userdel garrix 2>/dev/null || true
     say "Removed settings and history too"
   else
-    say "Kept $ETC and $STATE (run again with --uninstall --purge to remove them)"
+    say "Kept $ETC, $ENVFILE and $STATE (run again with --uninstall --purge to remove them)"
   fi
 }
 
@@ -310,7 +297,7 @@ summary() {
   echo "   Settings:  http://$ip:8080/settings     (servers, teams, feeds, look)"
   if [ -n "${NEW_TOKEN:-}" ]; then
     echo "   Token:     $NEW_TOKEN"
-    echo "              (the settings page asks for it; it's also in $ETC/env)"
+    echo "              (the settings page asks for it; it's also in $ENVFILE)"
   fi
   echo "   Logs:      journalctl -u garrix -f"
   [ -n "${KIOSK_NOTE:-}" ] && echo "   $KIOSK_NOTE"
@@ -791,6 +778,9 @@ main() {
   get_files
   install_files
   setup_user
+  if [ -z "$ROOT" ]; then
+    command -v runuser >/dev/null 2>&1 || die "installing needs runuser (util-linux)"
+  fi
   setup_config
   [ "$JOURNALS" -eq 1 ] && setup_journals
   if [ "$CARETAKER" -eq 1 ]; then
@@ -798,9 +788,6 @@ main() {
     garrix_active || start_service
     # after any error here, a re-run is the fix
     DIE_HINT=" (Garrix itself is installed; once that's sorted, run the same command again)"
-    if [ -z "$ROOT" ]; then
-      command -v runuser >/dev/null 2>&1 || die "the caretaker steps need runuser (util-linux)"
-    fi
     check_model
     check_model_space
     install_llama

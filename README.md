@@ -27,11 +27,11 @@ servers, teams, repos and feeds.
 - `--caretaker`: also set up the caretaker's local model (see "Caretaker model").
 - Leave `--kiosk` and `--receive-journals` out for just the service (e.g. on a desk machine, add `--local-only`).
 - Run the same command again to upgrade; your settings, token and history stay.
-  `--uninstall` removes it (`--uninstall --purge` also the settings and history).
+  `--uninstall` removes it (`--uninstall --purge` also the settings, secrets and history).
 - No release for your machine, or you want the latest code: clone the repo and
   `sudo ./install.sh --from-source` (needs Rust from <https://rustup.rs>).
 
-Optional secrets go in `/etc/garrix/env` (then `sudo systemctl restart garrix`):
+Optional secrets go in `/etc/garrix.env` (then `sudo systemctl restart garrix`):
 `GITHUB_TOKEN` for private repos and pull requests, `PANDASCORE_TOKEN` for esports.
 
 ## Try it on your own machine (development)
@@ -119,7 +119,7 @@ error database and served from `/logos/`, so the TV never loads anything from ou
   `cargo test -p garrix-core live_espn -- --ignored --nocapture` checks it against the
   real thing.
 - **Counter-Strike (Team Spirit)**: PandaScore. Make a free account at pandascore.co and
-  put `PANDASCORE_TOKEN=...` in `/etc/garrix/env` (or export it for local runs). Without
+  put `PANDASCORE_TOKEN=...` in `/etc/garrix.env` (or export it for local runs). Without
   it the team's line says a token is needed. The PandaScore parser is written from their
   documentation and hasn't been checked against a live response yet.
 
@@ -336,7 +336,7 @@ Then check and ask:
 ```sh
 curl -s http://127.0.0.1:8081/health
 systemctl show garrix-model -p MemoryMax -p MemorySwapMax   # 3221225472 and 0
-GARRIX_TOKEN=<the token from /etc/garrix/env> garrix ask "is anything wrong?"
+GARRIX_TOKEN=<the token from /etc/garrix.env> garrix ask "is anything wrong?"
 ```
 
 (`garrix ask` talks to `http://127.0.0.1:8080` unless you pass `--url` or set
@@ -545,7 +545,7 @@ For reference, or to do it by hand:
 | --- | --- |
 | `/usr/local/bin/garrix` | the program |
 | `/etc/garrix/garrix.toml` | settings (the settings page writes this; `.bak` keeps the previous one) |
-| `/etc/garrix/env` | secrets, mode 600: `GARRIX_TOKEN`, optional `GITHUB_TOKEN`, `PANDASCORE_TOKEN` |
+| `/etc/garrix.env` | secrets, mode 600: `GARRIX_TOKEN`, optional `GITHUB_TOKEN`, `PANDASCORE_TOKEN` |
 | `/var/lib/garrix/` | error history, team logos; home of the `garrix` system user |
 | `/etc/systemd/system/garrix.service` | the service (`deploy/garrix.service`) |
 | `/usr/local/share/garrix/` | example config and the `deploy/` scripts |

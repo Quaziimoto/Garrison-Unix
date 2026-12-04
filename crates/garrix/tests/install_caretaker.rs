@@ -684,47 +684,47 @@ fn uninstall_removes_the_caretaker() {
     assert!(!i.path("/usr/local/lib/garrix-llama").exists());
     assert!(!i.path("/usr/local/share/garrix-model").exists());
     assert!(i.path(KEY).exists());
+    assert!(i.path("/etc/garrix.env").exists());
 
     let i = i.args(&["--uninstall", "--purge"]);
     let r = i.run();
     assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
     assert!(!i.path(KEY).exists());
+    assert!(!i.path("/etc/garrix.env").exists());
 }
 
 // --- /etc/garrix and /var/lib/garrix belong to the garrix user: root never follows a link
 // planted there.
 
-const ENV: &str = "etc/garrix/env";
+const ENV: &str = "etc/garrix.env";
 
-/// A link planted at /etc/garrix/env: the old installer chmodded and chowned its target.
+/// The secrets live in root's /etc, not in the garrix user's /etc/garrix: a link planted
+/// where they used to be is never followed, only mentioned.
 #[test]
-fn planted_env_link_is_refused() {
+fn old_env_link_in_etc_garrix_is_never_touched() {
     let i = Install::new("env-link").args(&[]);
     let r = i.run();
     assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
     let victim = i.path("victim");
     std::fs::write(&victim, "victim\n").unwrap();
     std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::remove_file(i.path(ENV)).unwrap();
-    std::os::unix::fs::symlink(&victim, i.path(ENV)).unwrap();
+    std::os::unix::fs::symlink(&victim, i.path("etc/garrix/env")).unwrap();
 
     let r = i.run();
-    assert!(!r.ok, "{}", r.stdout);
-    assert!(r.stderr.contains("/etc/garrix/env"), "{}", r.stderr);
-    assert!(r.stderr.contains("isn't a plain file"), "{}", r.stderr);
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains("secrets now live in /etc/garrix.env"),
+        "{}",
+        r.stderr
+    );
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n");
     assert_eq!(mode(&victim), 0o644);
-    // put back where it was, for the owner to look at
-    assert!(
-        std::fs::symlink_metadata(i.path(ENV))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_no_env_dir(&i.path("etc"));
+    let env = std::fs::read_to_string(i.path(ENV)).unwrap();
+    assert!(env.contains("GARRIX_TOKEN="), "{env}");
+    assert_eq!(mode(&i.path(ENV)), 0o600);
 }
 
-/// A plain env file with loose permissions is still put right, and kept.
+/// The env file with loose permissions is put right, and kept.
 #[test]
 fn loose_env_mode_is_fixed() {
     let i = Install::new("env-mode").args(&[]);
@@ -735,21 +735,12 @@ fn loose_env_mode_is_fixed() {
     assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
     assert_eq!(mode(&i.path(ENV)), 0o600);
     assert_eq!(std::fs::read_to_string(i.path(ENV)).unwrap(), before);
-    assert_no_env_dir(&i.path("etc"));
-}
-
-fn assert_no_env_dir(etc: &Path) {
-    let left: Vec<_> = std::fs::read_dir(etc)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(".garrix-env"))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Outside staging: the starter config is written by the garrix user (a dangling link at
-/// garrix.toml can't send root's write anywhere), chown never follows links, and root
-/// fixes the env file only after moving it into a directory of its own.
+/// garrix.toml can't send root's write anywhere), and root chowns only the two directories
+/// themselves (-h, never recursive, where a hard link inside would be followed) and the
+/// env file in its own /etc.
 #[test]
 fn setup_config_writes_as_garrix_and_never_through_links() {
     let t = std::env::temp_dir().join(format!("garrix-install-cfg-{}", std::process::id()));
@@ -778,8 +769,9 @@ fn setup_config_writes_as_garrix_and_never_through_links() {
 
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let script = format!(
-        "ROOT=; ETC={etc}; STATE={state}; BIN={exe}; setup_config",
+        "ROOT=; ETC={etc}; STATE={state}; ENVFILE={envfile}; BIN={exe}; setup_config",
         etc = etc.display(),
+        envfile = t.join("garrix.env").display(),
         state = state.display(),
         exe = env!("CARGO_BIN_EXE_garrix"),
     );
@@ -793,18 +785,26 @@ fn setup_config_writes_as_garrix_and_never_through_links() {
         )),
         "{log}"
     );
-    for line in log.lines().filter(|l| l.starts_with("chown")) {
-        assert!(line.starts_with("chown -h"), "{log}");
-        assert!(!line.contains(&format!("{}/env", etc.display())), "{log}");
-    }
-    let env = etc.join("env");
+    let chowns: Vec<&str> = log.lines().filter(|l| l.starts_with("chown")).collect();
+    let env = t.join("garrix.env");
+    assert_eq!(
+        chowns,
+        [
+            format!(
+                "chown -h garrix:garrix {} {}",
+                etc.display(),
+                state.display()
+            ),
+            format!("chown root:root {}", env.display()),
+        ],
+        "{log}"
+    );
     assert!(
         std::fs::read_to_string(&env)
             .unwrap()
             .contains("GARRIX_TOKEN=")
     );
     assert_eq!(mode(&env), 0o600);
-    assert_no_env_dir(etc.parent().unwrap());
     let _ = std::fs::remove_dir_all(&t);
 }
 
