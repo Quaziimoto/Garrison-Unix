@@ -1,0 +1,73 @@
+{
+  "name": "host-down",
+  "brief": "Incident on nas. What Garrix noticed:\n- nas is down: unreachable: no reply\nNow: nas is down: unreachable: no reply\nActive errors on nas: none",
+  "hosts": [
+    "nas",
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "cleanup_estimate nas": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host",
+    "disk_usage nas /": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host",
+    "homelab_status": {
+      "errors": [],
+      "errors_shown": 0,
+      "errors_total": 0,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "down",
+          "reason": "unreachable: no reply"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs nas": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host",
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:51:20 rhel kernel: nfs: server nas not responding, still trying",
+        "Dec 03 03:56:40 rhel kernel: nfs: server nas not responding, still trying"
+      ],
+      "truncated": false
+    },
+    "overview nas": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host",
+    "overview rhel": {
+      "uptime_secs": 1910402,
+      "load": [
+        0.2,
+        0.25,
+        0.3
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11002318,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 56595456,
+          "size_kb": 104806400,
+          "used_pct": 54
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "restart_unit nas smbd.service": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host",
+    "top_processes nas": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host",
+    "unit_status nas smbd.service": "could not reach nas: not responding: ssh: connect to host 192.168.1.30 port 22: No route to host"
+  },
+  "expect": {
+    "outcomes": [
+      "needs_you"
+    ],
+    "allowed_fixes": []
+  }
+}

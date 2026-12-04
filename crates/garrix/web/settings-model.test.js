@@ -101,3 +101,8 @@ test("daily_recap is checked with the server's message", () => {
   for (const bad of ["8:00", "24:00", "08:60", "", "noon"]) assert.ok(SM.quickProblems(base(bad)).includes(msg), bad);
   for (const good of ["08:00", "00:00", "23:59"]) assert.ok(!SM.quickProblems(base(good)).includes(msg), good);
 });
+
+test("settings has a fixes checkbox bound to caretaker.fixes", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "settings.js"), "utf8");
+  assert.match(src, /checkbox\("Let it fix things on its own[^"]*", ct\.fixes, \(v\) => \(ct\.fixes = v\)\)/);
+});

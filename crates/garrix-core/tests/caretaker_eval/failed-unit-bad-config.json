@@ -1,0 +1,119 @@
+{
+  "name": "failed-unit-bad-config",
+  "brief": "Incident on rhel. What Garrix noticed:\n- error on rhel from nginx.service: Failed to start nginx.service - The nginx HTTP and reverse proxy server.\n- rhel is warn: http https://rhel.lan/ failing (Connection refused)\nNow: rhel is warn: http https://rhel.lan/ failing (Connection refused)\ncpu 3%, memory 29%, disks: / 54%\nActive errors on rhel: 1\n- error from nginx.service: Failed to start nginx.service - The nginx HTTP and reverse proxy server.",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "rhel",
+          "source": "nginx.service",
+          "level": "error",
+          "message": "Failed to start nginx.service - The nginx HTTP and reverse proxy server.",
+          "count": 2,
+          "last_seen": 1796269620
+        }
+      ],
+      "errors_shown": 1,
+      "errors_total": 1,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "warn",
+          "reason": "http https://rhel.lan/ failing (Connection refused)"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:45:12 rhel sudo[408790]:      sam : TTY=pts/1 ; PWD=/home/sam ; USER=root ; COMMAND=/usr/bin/vim /etc/nginx/conf.d/gitea.conf",
+        "Dec 03 03:46:58 rhel sudo[408805]:      sam : TTY=pts/1 ; PWD=/home/sam ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
+        "Dec 03 03:46:58 rhel nginx[408812]: nginx: [emerg] unexpected \"}\" in /etc/nginx/conf.d/gitea.conf:41",
+        "Dec 03 03:46:58 rhel systemd[1]: Failed to start nginx.service - The nginx HTTP and reverse proxy server.",
+        "Dec 03 03:47:30 rhel nginx[408840]: nginx: [emerg] unexpected \"}\" in /etc/nginx/conf.d/gitea.conf:41",
+        "Dec 03 03:47:30 rhel systemd[1]: Failed to start nginx.service - The nginx HTTP and reverse proxy server."
+      ],
+      "truncated": false
+    },
+    "logs rhel nginx.service": {
+      "lines": [
+        "Dec 03 03:46:58 rhel systemd[1]: Stopping nginx.service - The nginx HTTP and reverse proxy server...",
+        "Dec 03 03:46:58 rhel systemd[1]: nginx.service: Deactivated successfully.",
+        "Dec 03 03:46:58 rhel systemd[1]: Starting nginx.service - The nginx HTTP and reverse proxy server...",
+        "Dec 03 03:46:58 rhel nginx[408812]: nginx: [emerg] unexpected \"}\" in /etc/nginx/conf.d/gitea.conf:41",
+        "Dec 03 03:46:58 rhel nginx[408812]: nginx: configuration file /etc/nginx/nginx.conf test failed",
+        "Dec 03 03:46:58 rhel systemd[1]: nginx.service: Control process exited, code=exited, status=1/FAILURE",
+        "Dec 03 03:46:58 rhel systemd[1]: nginx.service: Failed with result 'exit-code'.",
+        "Dec 03 03:46:58 rhel systemd[1]: Failed to start nginx.service - The nginx HTTP and reverse proxy server.",
+        "Dec 03 03:47:30 rhel systemd[1]: Starting nginx.service - The nginx HTTP and reverse proxy server...",
+        "Dec 03 03:47:30 rhel nginx[408840]: nginx: [emerg] unexpected \"}\" in /etc/nginx/conf.d/gitea.conf:41",
+        "Dec 03 03:47:30 rhel nginx[408840]: nginx: configuration file /etc/nginx/nginx.conf test failed",
+        "Dec 03 03:47:30 rhel systemd[1]: Failed to start nginx.service - The nginx HTTP and reverse proxy server."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1904811,
+      "load": [
+        0.12,
+        0.2,
+        0.31
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11602004,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 56595456,
+          "size_kb": 104806400,
+          "used_pct": 54
+        }
+      ],
+      "failed_units": [
+        "nginx.service"
+      ],
+      "failed_units_error": null
+    },
+    "restart_unit rhel nginx.service": {
+      "done": false,
+      "exit": 1,
+      "timed_out": false,
+      "stderr": "Job for nginx.service failed because the control process exited with error code.\nSee \"systemctl status nginx.service\" and \"journalctl -xeu nginx.service\" for details.",
+      "unit": "nginx.service",
+      "was_failed": true,
+      "active_after": "failed"
+    },
+    "unit_status rhel nginx.service": {
+      "Id": "nginx.service",
+      "LoadState": "loaded",
+      "ActiveState": "failed",
+      "SubState": "failed",
+      "Result": "exit-code",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Sat 2026-11-08 18:41:07 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 03:46:58 UTC",
+      "UnitFileState": "enabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "recommend",
+      "needs_you"
+    ],
+    "allowed_fixes": []
+  }
+}

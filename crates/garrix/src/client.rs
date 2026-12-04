@@ -3,7 +3,7 @@
 //! or here).
 use anyhow::{Context, bail};
 use futures_util::StreamExt;
-use garrix_core::caretaker::records::{Action, Incident, IncidentState};
+use garrix_core::caretaker::records::{Action, Incident, IncidentState, call_target, verdict};
 use garrix_core::caretaker::runner::local_time;
 use garrix_core::errors::store::{Group, GroupState};
 use garrix_core::state::IncidentLine;
@@ -178,6 +178,13 @@ impl Client {
                             None => eprintln!("· looking at {tool}"),
                         }
                     }
+                    "fix" => {
+                        if open_line {
+                            println!();
+                            open_line = false;
+                        }
+                        eprintln!("{}", fix_note(&v));
+                    }
                     "done" => {
                         if open_line {
                             println!();
@@ -202,6 +209,11 @@ impl Client {
         }
         bail!("the connection to Garrix closed before the answer finished")
     }
+}
+
+/// How `garrix ask` shows a fix call: `· restarted nginx.service on rhel: ok`.
+pub fn fix_note(v: &serde_json::Value) -> String {
+    format!("· {}", v["line"].as_str().unwrap_or("a fix was called"))
 }
 
 /// Splits Server-Sent Events: the complete events in `buf` as (name, data), and what is left
@@ -334,22 +346,31 @@ pub fn recaps(list: &[Incident], n: usize) -> String {
     format!("{}\n", texts.join("\n\n"))
 }
 
-/// One incident: its recap, then one line per tool call: `HH:MM tool on host: ok|refused`.
+/// How `garrix recap ID` labels the model's suggestion: log and error text from the
+/// machines reaches the model and can steer it.
+pub const SUGGESTION_LABEL: &str = "suggestion (from the model; check before running)";
+
+/// One incident: its recap (the suggestion labelled as the model's), then one line per
+/// tool call: `HH:MM tool unit on host: ok|refused|may have run|failed`.
 pub fn recap_detail(inc: &Incident, actions: &[Action]) -> String {
     let mut out = match inc.recap.as_deref() {
-        Some(r) => format!("{r}\n"),
+        Some(r) => r
+            .lines()
+            .map(|l| match l.strip_prefix("Suggested: ") {
+                Some(s) => format!("{SUGGESTION_LABEL}: {s}\n"),
+                None => format!("{l}\n"),
+            })
+            .collect(),
         None => format!("Incident {} on {} is still open.\n", inc.id, inc.host),
     };
     for a in actions {
         let time = local_time(a.at)
             .map(|t| format!("{:02}:{:02}", t.hour, t.minute))
             .unwrap_or_else(|| "--:--".into());
-        let what = match &a.host {
-            Some(h) => format!("{} on {h}", a.tool),
-            None => a.tool.clone(),
-        };
-        let verdict = if a.ok { "ok" } else { "refused" };
-        out.push_str(&format!("{time} {what}: {verdict}\n"));
+        let what = call_target(&a.tool, a.host.as_deref(), &a.args);
+        // only a refusal says so; unreachable hosts, errors and cancelled calls failed,
+        // except a fix cancelled after it was sent, which may have run
+        out.push_str(&format!("{time} {what}: {}\n", verdict(a)));
     }
     out
 }
@@ -421,6 +442,13 @@ mod tests {
     }
 
     #[test]
+    fn fix_notes() {
+        let v = serde_json::json!({"line": "restarted nginx.service on rhel: ok", "ok": true});
+        assert_eq!(fix_note(&v), "· restarted nginx.service on rhel: ok");
+        assert_eq!(fix_note(&serde_json::json!({})), "· a fix was called");
+    }
+
+    #[test]
     fn recap_lines_format() {
         let inc = incident(3, IncidentState::Closed, Some("pi: disk was full\nmore"));
         let at = 1_700_000_000;
@@ -433,15 +461,22 @@ mod tests {
             host: host.map(String::from),
             args: "{}".into(),
             ok,
-            result: String::new(),
+            result: if ok {
+                String::new()
+            } else {
+                "refused: fixes are turned off".into()
+            },
         };
         let t = local_time(at).unwrap();
         let hm = format!("{:02}:{:02}", t.hour, t.minute);
+        let mut nginx = act("restart_unit", Some("pi"), true);
+        nginx.args = r#"{"host":"pi","unit":"nginx"}"#.into();
         let out = recap_detail(
             &inc,
             &[
                 act("unit_status", Some("pi"), true),
                 act("restart_unit", None, false),
+                nginx,
             ],
         );
         let lines: Vec<&str> = out.lines().collect();
@@ -449,6 +484,75 @@ mod tests {
         assert_eq!(lines[1], "more");
         assert_eq!(lines[2], format!("{hm} unit_status on pi: ok"));
         assert_eq!(lines[3], format!("{hm} restart_unit: refused"));
+        assert_eq!(
+            lines[4],
+            format!("{hm} restart_unit nginx.service on pi: ok")
+        );
+    }
+
+    fn action(tool: &str, ok: bool, result: &str) -> Action {
+        Action {
+            id: 1,
+            incident: Some(3),
+            at: 1_700_000_000,
+            mode: garrix_core::caretaker::records::ActionMode::Auto,
+            tool: tool.into(),
+            host: Some("pi".into()),
+            args: "{}".into(),
+            ok,
+            result: result.into(),
+        }
+    }
+
+    #[test]
+    fn recap_says_failed_for_non_refusals() {
+        let inc = incident(3, IncidentState::Closed, Some("pi: needs you — x"));
+        let out = recap_detail(
+            &inc,
+            &[
+                action("restart_unit", false, "refused: fixes are turned off"),
+                action(
+                    "logs",
+                    false,
+                    "cancelled: the conversation ended or ran out of time",
+                ),
+                action("overview", false, "pi is unreachable"),
+                action("unit_status", true, "{}"),
+                action(
+                    "vacuum_journal",
+                    false,
+                    "cancelled after it was sent; it may have run",
+                ),
+            ],
+        );
+        let verdicts: Vec<&str> = out
+            .lines()
+            .skip(1)
+            .map(|l| l.rsplit(": ").next().unwrap())
+            .collect();
+        assert_eq!(
+            verdicts,
+            ["refused", "failed", "failed", "ok", "may have run"],
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn recap_labels_the_suggestion() {
+        let inc = incident(
+            3,
+            IncidentState::Closed,
+            Some(
+                "pi: suggestion — the journal fills /var\nSeen: x\nChecked: nothing\nSuggested: vacuum the journal",
+            ),
+        );
+        let out = recap_detail(&inc, &[]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[3],
+            "suggestion (from the model; check before running): vacuum the journal"
+        );
+        assert!(!out.contains("Suggested:"), "{out}");
     }
 
     #[test]

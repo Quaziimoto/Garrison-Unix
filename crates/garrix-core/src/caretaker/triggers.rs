@@ -15,12 +15,13 @@ pub struct Trigger {
     pub text: String,
 }
 
-/// What was seen last time: each host's status and the active new error groups.
+/// What was seen last time: each host's status and the active new error groups, with
+/// their levels, so a warning group that rises to error triggers too.
 #[derive(Debug, Clone, Default)]
 pub struct Watch {
     hosts: HashMap<String, Status>,
-    /// Every group seen, by id, with the `acked_at` it had.
-    groups: HashMap<i64, Option<u64>>,
+    /// Every group seen, by id, with the `acked_at` and the level it had.
+    groups: HashMap<i64, (Option<u64>, Level)>,
     order: VecDeque<i64>,
 }
 
@@ -47,7 +48,7 @@ impl Watch {
     fn remember(&mut self, s: &State) {
         self.hosts = s.hosts.iter().map(|h| (h.name.clone(), h.status)).collect();
         for g in &s.errors.active {
-            if self.groups.insert(g.id, g.acked_at).is_none() {
+            if self.groups.insert(g.id, (g.acked_at, g.level)).is_none() {
                 self.order.push_back(g.id);
             }
         }
@@ -81,7 +82,10 @@ impl Watch {
         for g in &s.errors.active {
             if g.state == GroupState::New
                 && matches!(g.level, Level::Critical | Level::Error)
-                && self.groups.get(&g.id) != Some(&g.acked_at)
+                && self.groups.get(&g.id).is_none_or(|&(acked_at, level)| {
+                    // reopened after an ack, or risen (Critical sorts first)
+                    acked_at != g.acked_at || g.level < level
+                })
             {
                 let msg: String = g.message.chars().take(MESSAGE_CHARS).collect();
                 out.push(Trigger {
@@ -234,6 +238,23 @@ mod tests {
         let mut back = g;
         back.acked_at = Some(99);
         assert_eq!(w.diff(&state(vec![], vec![back])).len(), 1);
+    }
+
+    #[test]
+    fn error_level_rise_triggers() {
+        let warning = group(1, Level::Warning, GroupState::New, "boom");
+        let mut w = Watch::baseline(&state(vec![], vec![warning.clone()]));
+        assert!(w.diff(&state(vec![], vec![warning.clone()])).is_empty());
+        let mut error = warning;
+        error.level = Level::Error;
+        assert_eq!(
+            texts(w.diff(&state(vec![], vec![error.clone()]))),
+            ["error on nas from nginx.service: boom"]
+        );
+        // once
+        assert!(w.diff(&state(vec![], vec![error.clone()])).is_empty());
+        assert!(w.diff(&state(vec![], vec![])).is_empty());
+        assert!(w.diff(&state(vec![], vec![error])).is_empty());
     }
 
     #[test]

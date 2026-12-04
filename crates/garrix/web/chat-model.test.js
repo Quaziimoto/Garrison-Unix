@@ -38,6 +38,14 @@ test("toolLine with and without a host", () => {
   assert.equal(CM.toolLine({ tool: "disk_usage", host: null }), "looking at disk_usage…");
 });
 
+test("fixLine shows what a fix did, and its class says if it worked", () => {
+  assert.deepEqual(CM.fixLine({ line: "restarted nginx.service on rhel: ok", ok: true }),
+    { text: "restarted nginx.service on rhel: ok", cls: "chat-tool chat-fix" });
+  assert.deepEqual(CM.fixLine({ line: "restart_unit on rhel: refused: fixes are turned off", ok: false }),
+    { text: "restart_unit on rhel: refused: fixes are turned off", cls: "chat-tool chat-fix bad" });
+  assert.deepEqual(CM.fixLine({}), { text: "a fix was called", cls: "chat-tool chat-fix bad" });
+});
+
 test("parseSse holds a trailing CR until the next chunk", () => {
   const a = CM.parseSse("data: a\r");
   assert.deepEqual(a.events, []);

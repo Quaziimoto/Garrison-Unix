@@ -10,8 +10,10 @@ Deferred from the part 1 reviews (2026-12-02). The first group was done in part 
 - ~~SystemExec: kill the process group on timeout (a grandchild can outlive it).~~
 - ~~Take the ledger before the read-only 'before' size probes, so a rate-limited request runs nothing.~~ vacuum_journal and clean_package_cache.
 
-## Policy decisions for the owner
-- Not denied today: ssh.socket / sshd.socket, ifup@*, tailscaled, wg-quick@*. restart_unit is not limited to .service units.
+## Done in part 4
+- ~~Not denied today: ssh.socket / sshd.socket, ifup@*, tailscaled, wg-quick@*. restart_unit is not limited to .service units.~~ Denied (`tailscaled*`), and restart_unit restarts only `.service` units (owner's decision).
+- ~~Task 6: ignore WALLDECK_OUTPOST_POLICY/_LEDGER when euid==0.~~ Env path overrides are ignored as root.
+- ~~Task 7: root-owned 755 home for walldeck-outpost so the ledger dir isn't controlled by that uid.~~ Home, `.ssh` and `authorized_keys` are root-owned; an existing home is fixed on re-run. Real-machine check: `2026-12-03-caretaker-4-followups.md`.
 
 ## Can wait
 - Task 1: complete (commits 778cf7c..12f480f, review clean). Minor findings parked for the final fix wave: tests for tab/newline/non-ASCII/128-byte boundary; unknown field inside struct-variant args; normalization on unit_status/start_job/logs.unit; TOOLS list kept in sync with Request (test); BadRequest Display double punctuation.

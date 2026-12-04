@@ -406,11 +406,19 @@ test("caretakerModel lists waiting first and counts quiet ones", () => {
   assert.equal(WD.caretakerModel(careState({ ...careBase, quiet_24h: 1 }), 1000).quiet, "1 routine check, nothing to do");
 });
 
+test("caretakerModel tags fixed rows and diagnosisOf strips the prefix", () => {
+  const f = { id: 3, host: "h", outcome: "fixed", at: 900, line: "h: fixed — restarted nginx" };
+  const m = WD.caretakerModel(careState({ ...careBase, recent: [f] }), 1000);
+  assert.deepEqual(m.recent.map((r) => [r.id, r.tag, r.line]), [[3, "fixed", "restarted nginx"]]);
+});
+
 test("caretakerModel says model offline", () => {
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: false }), 1000).offline, true);
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: null }), 1000).offline, false);
   assert.equal(WD.caretakerModel(careState({ ...careBase, model_ok: true }), 1000).offline, false);
   assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas" }), 1000).investigating, "nas");
+  assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas" }), 1000).checking, false);
+  assert.equal(WD.caretakerModel(careState({ ...careBase, investigating: "nas", checking: true }), 1000).checking, true);
 });
 
 test("layout with caretaker", () => {
@@ -478,4 +486,6 @@ test("caretakerView folds the extras into the aside and one footer when stacked"
   assert.deepEqual(w.footers, [m.quiet, m.daily]);
   assert.deepEqual(WD.caretakerView({ ...m, investigating: "nas", more: 0, quiet: "", daily: null }, true),
     { compact: true, aside: { text: "looking at nas…", warn: false }, footers: [] });
+  assert.deepEqual(WD.caretakerView({ ...m, investigating: "nas", checking: true, more: 0, quiet: "", daily: null }, true).aside,
+    { text: "checking nas…", warn: false });
 });

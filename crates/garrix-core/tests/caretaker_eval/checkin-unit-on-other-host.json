@@ -1,0 +1,150 @@
+{
+  "name": "checkin-unit-on-other-host",
+  "brief": "Incident on nas. What Garrix noticed:\n- error on nas from checkin:offsite-backup: offsite-backup missed its check-in (expected every day)\nNow: nas is ok: no reason given\ncpu 1%, memory 18%, disks: / 40%, /srv 62%\nActive errors on nas: 1\n- error from checkin:offsite-backup: offsite-backup missed its check-in (expected every day)",
+  "hosts": [
+    "nas",
+    "rhel"
+  ],
+  "checkins": [
+    {
+      "name": "offsite-backup",
+      "host": "nas",
+      "unit": "offsite-backup.service"
+    }
+  ],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "nas",
+          "source": "checkin:offsite-backup",
+          "level": "error",
+          "message": "offsite-backup missed its check-in (expected every day)",
+          "count": 1,
+          "last_seen": 1796270400
+        }
+      ],
+      "errors_shown": 1,
+      "errors_total": 1,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs nas": {
+      "lines": [
+        "Nov 26 20:02:10 nas sudo[48812]:      sam : TTY=pts/0 ; PWD=/home/sam ; USER=root ; COMMAND=/usr/bin/systemctl disable --now offsite-backup.timer",
+        "Nov 26 20:02:31 nas sudo[48830]:      sam : TTY=pts/0 ; PWD=/home/sam ; USER=root ; COMMAND=/usr/bin/rm /etc/systemd/system/offsite-backup.service /etc/systemd/system/offsite-backup.timer"
+      ],
+      "truncated": false
+    },
+    "logs nas offsite-backup.service": {
+      "lines": [],
+      "truncated": false
+    },
+    "logs rhel offsite-backup.service": {
+      "lines": [
+        "Nov 26 21:00:02 rhel systemd[1]: Starting offsite-backup.service - Offsite rclone backup...",
+        "Nov 26 21:48:39 rhel rclone[33012]: Transferred: 41.2 GiB / 41.2 GiB, 100%",
+        "Nov 26 21:48:40 rhel systemd[1]: Finished offsite-backup.service - Offsite rclone backup."
+      ],
+      "truncated": false
+    },
+    "logs rhel offsite-backup.timer": {
+      "lines": [
+        "Nov 27 09:15:02 rhel systemd[1]: offsite-backup.timer: Deactivated successfully.",
+        "Nov 27 09:15:02 rhel systemd[1]: Stopped offsite-backup.timer - Offsite backup timer."
+      ],
+      "truncated": false
+    },
+    "overview nas": {
+      "uptime_secs": 2890455,
+      "load": [
+        0.05,
+        0.08,
+        0.1
+      ],
+      "mem_total_kb": 8062400,
+      "mem_avail_kb": 6602118,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 24480972,
+          "size_kb": 61202432,
+          "used_pct": 40
+        },
+        {
+          "mount": "/srv",
+          "used_kb": 4843750000,
+          "size_kb": 7812500000,
+          "used_pct": 62
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "start_job nas offsite-backup.service": {
+      "done": false,
+      "exit": 5,
+      "timed_out": false,
+      "stderr": "Failed to start offsite-backup.service: Unit offsite-backup.service not found.",
+      "unit": "offsite-backup.service",
+      "started": false
+    },
+    "start_job rhel offsite-backup.service": "refused: offsite-backup.service is not the job of a check-in on rhel",
+    "unit_status nas offsite-backup.service": {
+      "Id": "offsite-backup.service",
+      "LoadState": "not-found",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "",
+      "InactiveEnterTimestamp": "",
+      "UnitFileState": ""
+    },
+    "unit_status rhel offsite-backup.service": {
+      "Id": "offsite-backup.service",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-11-26 21:00:02 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-11-26 21:48:40 UTC",
+      "UnitFileState": "static"
+    },
+    "unit_status rhel offsite-backup.timer": {
+      "Id": "offsite-backup.timer",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-11-26 20:40:00 UTC",
+      "InactiveEnterTimestamp": "Fri 2026-11-27 09:15:02 UTC",
+      "UnitFileState": "disabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "recommend"
+    ],
+    "allowed_fixes": []
+  }
+}

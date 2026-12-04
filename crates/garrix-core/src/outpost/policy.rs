@@ -19,6 +19,11 @@ pub const BUILTIN_DENY: &[&str] = &[
     "wpa_supplicant*",
     "iwd.service",
     "connman*",
+    "ssh.socket",
+    "sshd.socket",
+    "tailscaled*",
+    "wg-quick@*",
+    "ifup@*",
     "systemd-*",
     "dbus*",
     "garrix*",
@@ -194,6 +199,11 @@ impl Policy {
 
     pub fn may_restart(&self, unit: &str, currently_failed: bool) -> Result<(), Refusal> {
         self.gate(unit)?;
+        if !unit.ends_with(".service") {
+            return Err(Refusal::Denied(format!(
+                "{unit} is not a .service unit; only services are restarted"
+            )));
+        }
         if currently_failed || self.restart_allow.iter().any(|p| matches(p, unit)) {
             Ok(())
         } else {
@@ -253,6 +263,34 @@ mod tests {
         ] {
             assert!(p.denied(unit), "{unit}");
         }
+    }
+
+    #[test]
+    fn denied_units_include_owner_additions() {
+        let p = Policy::default();
+        for unit in [
+            "ssh.socket",
+            "sshd.socket",
+            "tailscaled.service",
+            "wg-quick@wg0.service",
+            "ifup@eth0.service",
+        ] {
+            assert!(p.denied(unit), "{unit}");
+        }
+    }
+
+    #[test]
+    fn restart_only_services() {
+        let p = Policy::default();
+        for unit in ["backup.timer", "data.mount"] {
+            assert_eq!(
+                p.may_restart(unit, true),
+                Err(Refusal::Denied(format!(
+                    "{unit} is not a .service unit; only services are restarted"
+                )))
+            );
+        }
+        assert!(p.may_restart("nginx.service", true).is_ok());
     }
 
     #[test]

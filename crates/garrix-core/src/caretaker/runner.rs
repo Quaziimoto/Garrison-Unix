@@ -16,8 +16,9 @@ use crate::caretaker::prompt::{incident_brief, incident_system};
 use crate::caretaker::queue::Queue;
 use crate::caretaker::records::{ActionMode, Outcome, recap_text};
 use crate::caretaker::scripted::{AnyModel, model_for};
-use crate::caretaker::toolbox::{HubToolbox, schemas};
+use crate::caretaker::toolbox::{HubToolbox, Toolbox, is_fix_tool, schemas};
 use crate::caretaker::triggers::Watch;
+use crate::caretaker::verify::{VERIFY_SECS, checks, settle, verify};
 use crate::hub::{DAILY_KEY, Hub};
 use crate::state::{Status, now_unix};
 
@@ -56,7 +57,21 @@ struct Job {
 impl Drop for Job {
     fn drop(&mut self) {
         self.handle.abort();
-        self.hub.update(|s| s.caretaker.investigating = None);
+        self.hub.update(|s| {
+            s.caretaker.investigating = None;
+            s.caretaker.checking = false;
+        });
+    }
+}
+
+impl Job {
+    /// Stops the job and waits until it has: the call it was making is dropped and
+    /// writes its "cancelled" action, so a recap built after this lists it.
+    async fn stop(mut self) {
+        self.handle.abort();
+        // cancelled, or it finished just now; either way the job is over
+        let _ = (&mut self.handle).await;
+        // dropping it clears `investigating` and `checking`
     }
 }
 
@@ -220,7 +235,9 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             if first || enabled != on.is_some() {
                 // startup, turned on or turned off: whatever was open will never finish
                 first = false;
-                job = None;
+                if let Some(j) = job.take() {
+                    j.stop().await;
+                }
                 self.interrupt();
                 on = enabled.then(|| Active {
                     started: Instant::now(),
@@ -258,7 +275,11 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             }
             if !settling && job.is_none() && a.queue.open_count() > 0 {
                 let snap = snap.unwrap_or_else(|| hub.snapshot());
-                job = self.start_next(&mut a.queue, now, &snap);
+                // while the model is offline, incidents wait in the queue (which still
+                // merges and caps them) instead of each failing; the wall says so
+                if snap.caretaker.model_ok != Some(false) {
+                    job = self.start_next(&mut a.queue, now, &snap);
+                }
             }
         }
     }
@@ -270,7 +291,10 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
             Ok(n) => tracing::info!("caretaker: closed {n} unfinished incidents"),
             Err(e) => tracing::error!("caretaker: could not close unfinished incidents: {e}"),
         }
-        self.hub.update(|s| s.caretaker.investigating = None);
+        self.hub.update(|s| {
+            s.caretaker.investigating = None;
+            s.caretaker.checking = false;
+        });
         self.hub.refresh_caretaker();
     }
 
@@ -314,15 +338,17 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                 continue;
             }
             let cfg = hub.config();
-            let system = incident_system(&cfg, now);
+            let fixes = cfg.caretaker.fixes;
+            let system = incident_system(&cfg, now, fixes);
             let brief = incident_brief(&inc, snap, &snap.errors.active);
             let tool_schemas = schemas(&cfg);
             let tools = (self.tools)().logging(ActionMode::Auto, Some(id));
             let gate = HubGate(hub.clone());
             let model = (self.model)(hub);
             let (steps, minutes) = (cfg.caretaker.max_steps, cfg.caretaker.max_minutes);
+            let job_hub = hub.clone();
             let handle = tokio::spawn(async move {
-                investigate(
+                let c = investigate(
                     &*model,
                     &tools,
                     &gate,
@@ -332,7 +358,8 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
                     steps,
                     minutes,
                 )
-                .await
+                .await;
+                check_fixes(&job_hub, &tools, id, c).await
             });
             tracing::info!("caretaker: looking into incident {id} on {host}");
             hub.update(|s| s.caretaker.investigating = Some(host));
@@ -437,6 +464,42 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
     }
 }
 
+/// After the investigation: when a fix succeeded, waits [`VERIFY_SECS`] and reads
+/// again what it changed and what triggered the incident, then settles the conclusion. The wait holds no model permit
+/// and no lock, and runs inside the job, so turning the caretaker off stops it too.
+/// Checks are reads: they run even if fixes were turned off meanwhile.
+async fn check_fixes(hub: &Hub, tools: &impl Toolbox, id: i64, c: Conclusion) -> Conclusion {
+    let (actions, triggers) = {
+        let st = hub.store();
+        let actions = st.actions_for(id).unwrap_or_else(|e| {
+            // when Garrix cannot tell a fix succeeded, it does not say fixed
+            tracing::error!("caretaker: could not read the actions of incident {id}: {e}");
+            Vec::new()
+        });
+        let triggers = match st.incident(id) {
+            Ok(Some(inc)) => inc.triggers,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::error!("caretaker: could not read incident {id}: {e}");
+                Vec::new()
+            }
+        };
+        (actions, triggers)
+    };
+    let any_fix_ok = actions.iter().any(|a| a.ok && is_fix_tool(&a.tool));
+    let verified = if any_fix_ok {
+        let checks = checks(&actions, &triggers, &hub.config());
+        hub.update(|s| s.caretaker.checking = true);
+        tokio::time::sleep(Duration::from_secs(VERIFY_SECS)).await;
+        let r = verify(tools, &checks).await;
+        hub.update(|s| s.caretaker.checking = false);
+        Some(r)
+    } else {
+        None
+    };
+    settle(c, &actions, verified)
+}
+
 /// The next health check; never, when they are off.
 async fn next_tick(i: &mut Option<tokio::time::Interval>) {
     match i {
@@ -455,18 +518,22 @@ pub async fn follow_caretaker(hub: Arc<Hub>) {
 /// The wall's daily summary line.
 pub fn daily_text(counts: &BTreeMap<String, u64>, waiting: usize) -> String {
     let n = |k: Outcome| counts.get(k.as_str()).copied().unwrap_or(0);
-    let (needs, rec, quiet) = (
+    let (needs, rec, quiet, fixed) = (
         n(Outcome::NeedsYou),
         n(Outcome::Recommend),
         n(Outcome::NoAction),
+        n(Outcome::Fixed),
     );
-    let total = needs + rec + quiet;
+    let total = needs + rec + quiet + fixed;
     let mut out = if total == 0 {
         "Last 24 h: nothing came up.".to_string()
     } else {
         let mut parts = Vec::new();
         if needs > 0 {
             parts.push(format!("{needs} needs you"));
+        }
+        if fixed > 0 {
+            parts.push(format!("{fixed} fixed"));
         }
         if rec > 0 {
             let s = if rec == 1 { "" } else { "s" };
@@ -537,6 +604,7 @@ mod tests {
     use crate::caretaker::model::{Message, ModelError, ToolCall, Turn};
     use crate::caretaker::records::{ActionMode, IncidentState, Outcome};
     use crate::caretaker::toolbox::OutpostCaller;
+    use crate::caretaker::verify;
     use crate::checks::CheckResult;
     use crate::collect::tests::wait_for;
     use crate::config::{Config, Host};
@@ -623,10 +691,18 @@ mod tests {
 
     /// A runner on paused time: its clock moves with tokio's.
     fn runner(hub: &Arc<Hub>, model: Arc<FakeModel>) -> Runner<FakeModel> {
+        runner_with(hub, model, Arc::new(FakeCaller))
+    }
+
+    fn runner_with(
+        hub: &Arc<Hub>,
+        model: Arc<FakeModel>,
+        caller: Arc<dyn OutpostCaller>,
+    ) -> Runner<FakeModel> {
         let h = hub.clone();
         let (unix0, t0) = (now_unix(), Instant::now());
         Runner::with(hub.clone(), model, move || {
-            HubToolbox::with_caller(h.clone(), Arc::new(FakeCaller))
+            HubToolbox::with_caller(h.clone(), caller.clone())
         })
         .clock(move || unix0 + t0.elapsed().as_secs())
     }
@@ -840,6 +916,412 @@ mod tests {
         task.abort();
     }
 
+    /// An outpost whose restarts succeed or fail as told, and whose units are in
+    /// `state`; it notes each request and when it came.
+    struct FixCaller {
+        restart_ok: bool,
+        state: &'static str,
+        /// A unit that stays failed, whatever is restarted.
+        broken: Option<&'static str>,
+        seen: Mutex<Vec<(&'static str, Instant)>>,
+    }
+
+    impl FixCaller {
+        fn new(restart_ok: bool, state: &'static str) -> Arc<FixCaller> {
+            Arc::new(FixCaller {
+                restart_ok,
+                state,
+                broken: None,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+        /// Restarts work and units are active, except `unit`, which stays failed.
+        fn broken(unit: &'static str) -> Arc<FixCaller> {
+            Arc::new(FixCaller {
+                restart_ok: true,
+                state: "active",
+                broken: Some(unit),
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+        fn seen(&self) -> Vec<&'static str> {
+            self.seen.lock().unwrap().iter().map(|(n, _)| *n).collect()
+        }
+        fn at(&self, name: &str) -> Instant {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap()
+                .1
+        }
+    }
+
+    impl OutpostCaller for FixCaller {
+        fn call<'a>(
+            &'a self,
+            _host: &'a Host,
+            _cfg: &'a Config,
+            req: &'a Request,
+        ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+            self.seen.lock().unwrap().push((req.name(), Instant::now()));
+            let resp = match req {
+                Request::RestartUnit { unit } if self.restart_ok => {
+                    Response::data(json!({"restarted": unit}))
+                }
+                Request::RestartUnit { .. } => Response::error("systemctl failed (exit 1)"),
+                Request::UnitStatus { unit } if Some(unit.as_str()) == self.broken => {
+                    Response::data(json!({"Id": unit, "ActiveState": "failed"}))
+                }
+                Request::UnitStatus { unit } => {
+                    Response::data(json!({"Id": unit, "ActiveState": self.state}))
+                }
+                _ => Response::data(json!({"lines": []})),
+            };
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+
+    fn fixes_config() -> Config {
+        let mut cfg = config("http://127.0.0.1:9");
+        cfg.caretaker.fixes = true;
+        cfg
+    }
+
+    fn restart() -> Turn {
+        call(
+            "c1",
+            "restart_unit",
+            json!({"host": "nas", "unit": "nginx"}),
+        )
+    }
+
+    fn conclude_fixed() -> Turn {
+        call(
+            "c2",
+            "conclude",
+            json!({"outcome": "fixed", "diagnosis": "nginx had stopped; restarted it"}),
+        )
+    }
+
+    /// Starts the runner, lets it settle and raises a warning on nas; returns when the
+    /// investigation has had its turns (about 65 s later).
+    async fn incident_with(
+        hub: &Arc<Hub>,
+        turns: Vec<Turn>,
+        caller: Arc<FixCaller>,
+    ) -> tokio::task::JoinHandle<()> {
+        let task = tokio::spawn(runner_with(hub, FakeModel::scripted(turns), caller).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(hub);
+        sleep(Duration::from_secs(65)).await;
+        task
+    }
+
+    fn tools_of(hub: &Hub, id: i64) -> Vec<(String, bool)> {
+        hub.store()
+            .actions_for(id)
+            .unwrap()
+            .into_iter()
+            .map(|a| {
+                assert_eq!(a.mode, ActionMode::Auto);
+                (a.tool, a.ok)
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fixed_without_a_successful_fix_is_needs_you() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(false, "active");
+        let task = incident_with(&hub, vec![restart(), conclude_fixed()], caller.clone()).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed, "no wait without a fix");
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
+        assert_eq!(inc.diagnosis.as_deref(), Some(verify::NO_FIX));
+        assert_eq!(tools_of(&hub, inc.id), vec![("restart_unit".into(), false)]);
+        sleep(Duration::from_secs(120)).await;
+        assert_eq!(caller.seen(), vec!["restart_unit"], "nothing checked");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restart_that_does_not_hold_is_needs_you() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(true, "failed");
+        let task = incident_with(&hub, vec![restart(), conclude_fixed()], caller.clone()).await;
+        // the model is done; Garrix waits, and the wall says so
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Running);
+        let s = hub.snapshot().caretaker;
+        assert_eq!(s.investigating.as_deref(), Some("nas"));
+        assert!(s.checking);
+        assert_eq!(caller.seen(), vec!["restart_unit"]);
+        sleep(Duration::from_secs(verify::VERIFY_SECS)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some(
+                "the fix did not hold: restart of nginx.service on nas did not hold: ActiveState is failed"
+            )
+        );
+        assert_eq!(
+            tools_of(&hub, inc.id),
+            vec![("restart_unit".into(), true), ("unit_status".into(), true)]
+        );
+        assert_eq!(caller.seen(), vec!["restart_unit", "unit_status"]);
+        assert!(
+            caller.at("unit_status") - caller.at("restart_unit")
+                >= Duration::from_secs(verify::VERIFY_SECS)
+        );
+        let recap = inc.recap.as_deref().unwrap();
+        assert!(recap.contains("Checked: unit_status on nas\n"), "{recap}");
+        assert!(
+            recap.contains("Changed: restart_unit nginx.service on nas (ok)"),
+            "{recap}"
+        );
+        let s = hub.snapshot().caretaker;
+        assert_eq!(s.investigating, None);
+        assert!(!s.checking);
+        // no second fix
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(caller.seen(), vec!["restart_unit", "unit_status"]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_fix_closes_fixed() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(true, "active");
+        let task = incident_with(&hub, vec![restart(), conclude_fixed()], caller.clone()).await;
+        assert_eq!(incidents(&hub)[0].state, IncidentState::Running);
+        // fixes turned off during the wait: the check is a read, so it still runs
+        let mut cfg = (*hub.config()).clone();
+        cfg.caretaker.fixes = false;
+        hub.set_config(cfg);
+        sleep(Duration::from_secs(verify::VERIFY_SECS)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::Fixed), "{inc:?}");
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some("nginx had stopped; restarted it")
+        );
+        assert_eq!(
+            tools_of(&hub, inc.id),
+            vec![("restart_unit".into(), true), ("unit_status".into(), true)]
+        );
+        let recap = inc.recap.as_deref().unwrap();
+        assert!(recap.starts_with("nas: fixed — "), "{recap}");
+        assert!(recap.contains("Checked: unit_status on nas\n"), "{recap}");
+        assert!(
+            recap.contains("Changed: restart_unit nginx.service on nas (ok)"),
+            "{recap}"
+        );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_fix_concluded_no_action_closes_fixed() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(true, "active");
+        let none = call(
+            "c2",
+            "conclude",
+            json!({"outcome": "no_action", "diagnosis": "nginx had stopped; restarted it"}),
+        );
+        let task = incident_with(&hub, vec![restart(), none], caller.clone()).await;
+        sleep(Duration::from_secs(verify::VERIFY_SECS)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::Fixed), "{inc:?}");
+        assert_eq!(caller.seen(), vec!["restart_unit", "unit_status"]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restarting_another_unit_while_the_trigger_stays_failed_is_needs_you() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::broken("php-fpm.service");
+        let model = FakeModel::scripted(vec![restart(), conclude_fixed()]);
+        let task = tokio::spawn(runner_with(&hub, model, caller.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        hub.record_error(&crate::errors::ErrorEvent {
+            host: "nas".into(),
+            source: "php-fpm.service".into(),
+            level: crate::errors::Level::Error,
+            message: "child exited on signal 11 (SIGSEGV)".into(),
+            at: now_unix(),
+        });
+        sleep(Duration::from_secs(65 + verify::VERIFY_SECS)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(
+            inc.triggers,
+            vec!["error on nas from php-fpm.service: child exited on signal 11 (SIGSEGV)"]
+        );
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou), "{inc:?}");
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some(
+                "the fix did not hold: php-fpm.service on nas, which triggered the incident, did not hold: ActiveState is failed"
+            )
+        );
+        // the restarted unit was checked first, and held
+        assert_eq!(
+            caller.seen(),
+            vec!["restart_unit", "unit_status", "unit_status"]
+        );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_repeat_guard_closes_needs_you() {
+        let hub = Hub::new(fixes_config(), false);
+        let now = now_unix();
+        for ago in [7200, 3600, 600] {
+            hub.store()
+                .log_action(&crate::caretaker::records::NewAction {
+                    incident: None,
+                    at: now - ago,
+                    mode: ActionMode::Auto,
+                    tool: "restart_unit",
+                    host: Some("nas"),
+                    args: r#"{"host":"nas","unit":"nginx"}"#,
+                    ok: true,
+                    result: "{}",
+                })
+                .unwrap();
+        }
+        let caller = FixCaller::new(true, "active");
+        let task = incident_with(&hub, vec![restart(), conclude_fixed()], caller.clone()).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou), "{inc:?}");
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some(
+                "restart_unit nginx.service on nas: already fixed 3 times in 24 h; this needs the owner"
+            )
+        );
+        assert!(caller.seen().is_empty(), "nothing was sent");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_fix_no_wait() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(true, "active");
+        let task = incident_with(
+            &hub,
+            vec![
+                call("c1", "unit_status", json!({"host": "nas", "unit": "nginx"})),
+                conclude_recommend(),
+            ],
+            caller.clone(),
+        )
+        .await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::Recommend));
+        assert!(!hub.snapshot().caretaker.checking);
+        assert_eq!(caller.seen(), vec!["unit_status"]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turning_off_during_the_wait_stops_the_check() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(true, "active");
+        let task = incident_with(&hub, vec![restart(), conclude_fixed()], caller.clone()).await;
+        assert!(hub.snapshot().caretaker.checking);
+        let mut cfg = (*hub.config()).clone();
+        cfg.caretaker.enabled = false;
+        hub.set_config(cfg);
+        sleep(Duration::from_secs(5)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
+        let s = hub.snapshot().caretaker;
+        assert_eq!(s.investigating, None);
+        assert!(!s.checking);
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(caller.seen(), vec!["restart_unit"]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_model_leaves_incidents_queued() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        hub.update(|s| s.caretaker.model_ok = Some(false));
+        let model = FakeModel::scripted(vec![conclude_recommend()]);
+        let task = tokio::spawn(runner(&hub, model.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(300)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Queued, "{inc:?}");
+        assert_eq!(inc.outcome, None);
+        assert_eq!(model.calls(), 0);
+        assert_eq!(hub.snapshot().caretaker.investigating, None);
+        // back online: the queued incident is looked into
+        hub.update(|s| s.caretaker.model_ok = Some(true));
+        sleep(Duration::from_secs(10)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::Recommend), "{inc:?}");
+        assert_eq!(model.calls(), 1);
+        task.abort();
+    }
+
+    /// An outpost whose every call takes two minutes.
+    struct HangCaller;
+
+    impl OutpostCaller for HangCaller {
+        fn call<'a>(
+            &'a self,
+            _host: &'a Host,
+            _cfg: &'a Config,
+            _req: &'a Request,
+        ) -> Pin<Box<dyn Future<Output = Result<Response, RunError>> + Send + 'a>> {
+            Box::pin(async {
+                sleep(Duration::from_secs(120)).await;
+                Ok(Response::data(json!({"lines": []})))
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_call_is_in_the_recap() {
+        let hub = Hub::new(config("http://127.0.0.1:9"), false);
+        let model = FakeModel::scripted(vec![call("c1", "logs", json!({"host": "nas"}))]);
+        let task = tokio::spawn(runner_with(&hub, model, Arc::new(HangCaller)).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        warn(&hub);
+        sleep(Duration::from_secs(65)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Running, "the call hangs");
+        let mut off = (*hub.config()).clone();
+        off.caretaker.enabled = false;
+        hub.set_config(off);
+        sleep(Duration::from_secs(5)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(tools_of(&hub, inc.id), vec![("logs".into(), false)]);
+        let recap = inc.recap.as_deref().unwrap();
+        assert!(
+            recap.contains("Checked: logs on nas (1 refused or failed)"),
+            "{recap}"
+        );
+        let s = hub.snapshot().caretaker;
+        assert_eq!(s.investigating, None);
+        assert!(!s.checking);
+        task.abort();
+    }
+
     #[tokio::test]
     async fn restart_closes_unfinished() {
         let hub = Hub::new(config("http://127.0.0.1:9"), false);
@@ -861,6 +1343,17 @@ mod tests {
         assert_eq!(inc.state, IncidentState::Closed);
         assert_eq!(inc.outcome, Some(Outcome::NeedsYou));
         task.abort();
+    }
+
+    #[test]
+    fn daily_text_counts_fixed() {
+        let counts: BTreeMap<String, u64> = [("fixed", 1), ("needs_you", 1)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let t = daily_text(&counts, 0);
+        assert!(t.contains("1 fixed"), "{t}");
+        assert!(t.contains("2 looked at"), "{t}");
     }
 
     #[test]

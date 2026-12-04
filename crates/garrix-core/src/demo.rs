@@ -424,6 +424,8 @@ pub const NEW_TROUBLE_AT: f64 = SETTLE_SECS as f64 + 5.0;
 
 pub fn config(mut base: Config, sc: Scenario) -> Config {
     base.caretaker.enabled = true;
+    // the demo's outposts are canned, so its fixes change nothing real
+    base.caretaker.fixes = true;
     if !base.display.panels.iter().any(|p| p == "caretaker") {
         let at = base
             .display
@@ -740,13 +742,15 @@ mod tests {
     }
 
     /// The demo's scenario ticks and the caretaker runs, on paused time with a clock that
-    /// follows it: one incident closes with a suggestion for the wall.
+    /// follows it: with fixes off, one incident closes with a suggestion for the wall.
     #[tokio::test(start_paused = true)]
     async fn demo_produces_an_incident() {
         use crate::caretaker::queue::MERGE_SECS;
         use crate::caretaker::runner::{Runner, SETTLE_SECS};
         let sc = Scenario::Mixed;
-        let hub = Hub::new(config(Config::default(), sc), true);
+        let mut cfg = config(Config::default(), sc);
+        cfg.caretaker.fixes = false;
+        let hub = Hub::new(cfg, true);
         let (unix0, t0) = (now_unix(), tokio::time::Instant::now());
         let runner = Runner::new(hub.clone()).clock(move || unix0 + t0.elapsed().as_secs());
         let a = tokio::spawn(runner.run());
@@ -772,11 +776,56 @@ mod tests {
         b.abort();
     }
 
+    /// With fixes on, the scripted caretaker restarts the failed unit the brief names, the
+    /// check a minute later finds it active, and the incident closes `fixed`.
+    #[tokio::test(start_paused = true)]
+    async fn demo_runs_a_fixed_incident() {
+        use crate::caretaker::queue::MERGE_SECS;
+        use crate::caretaker::records::{IncidentState, Outcome};
+        use crate::caretaker::runner::Runner;
+        use crate::caretaker::verify::VERIFY_SECS;
+        let sc = Scenario::Mixed;
+        let hub = Hub::new(config(Config::default(), sc), true);
+        assert!(hub.config().caretaker.fixes);
+        let (unix0, t0) = (now_unix(), tokio::time::Instant::now());
+        let runner = Runner::new(hub.clone()).clock(move || unix0 + t0.elapsed().as_secs());
+        let a = tokio::spawn(runner.run());
+        let b = tokio::spawn(drive(hub.clone(), sc));
+        let limit = NEW_TROUBLE_AT as u64 + MERGE_SECS + VERIFY_SECS + 120;
+        let mut fixed = None;
+        for _ in 0..limit {
+            fixed =
+                hub.store().incidents(0, 10).unwrap().into_iter().find(|i| {
+                    i.state == IncidentState::Closed && i.outcome == Some(Outcome::Fixed)
+                });
+            if fixed.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let all = hub.store().incidents(0, 10).unwrap();
+        let inc = fixed.unwrap_or_else(|| panic!("no fixed incident by {limit} s: {all:?}"));
+        assert_eq!(inc.host, "rhel-server");
+        let acts = hub.store().actions_for(inc.id).unwrap();
+        let tools: Vec<(&str, bool)> = acts.iter().map(|a| (a.tool.as_str(), a.ok)).collect();
+        let restart = tools.iter().position(|t| *t == ("restart_unit", true));
+        let check = tools.iter().rposition(|t| *t == ("unit_status", true));
+        assert!(
+            matches!((restart, check), (Some(r), Some(c)) if r < c),
+            "{tools:?}"
+        );
+        assert!(acts[restart.unwrap()].args.contains("php-fpm"), "{acts:?}");
+        a.abort();
+        b.abort();
+    }
+
     #[test]
     fn demo_turns_the_caretaker_on_for_the_demo_only() {
         let cfg = config(Config::default(), Scenario::Mixed);
         assert!(cfg.caretaker.enabled);
         assert!(!Config::default().caretaker.enabled);
+        assert!(cfg.caretaker.fixes);
+        assert!(!Config::default().caretaker.fixes);
         assert!(cfg.display.panels.iter().any(|p| p == "caretaker"));
         assert_eq!(cfg.hosts.iter().filter(|h| h.outpost).count(), 1);
         assert!(cfg.problems().is_empty(), "{:?}", cfg.problems());

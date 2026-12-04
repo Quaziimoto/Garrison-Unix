@@ -1,0 +1,99 @@
+{
+  "name": "transient-network-error-resolved",
+  "brief": "Incident on rhel. What Garrix noticed:\n- error on rhel from nextcloud-cron.service: curl: (6) Could not resolve host: updates.nextcloud.com\nNow: rhel is ok: no reason given\ncpu 3%, memory 30%, disks: / 54%\nActive errors on rhel: 1\n- error from nextcloud-cron.service: curl: (6) Could not resolve host: updates.nextcloud.com",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "rhel",
+          "source": "nextcloud-cron.service",
+          "level": "error",
+          "message": "curl: (6) Could not resolve host: updates.nextcloud.com",
+          "count": 2,
+          "last_seen": 1796268300
+        }
+      ],
+      "errors_shown": 1,
+      "errors_total": 1,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:18:44 rhel NetworkManager[812]: <info>  [1796268324.1020] device (eno1): carrier: link connected",
+        "Dec 03 03:19:02 rhel systemd-resolved[640]: Using degraded feature set UDP instead of UDP+EDNS0 for DNS server 192.168.1.1.",
+        "Dec 03 03:20:01 rhel php[408001]: curl: (6) Could not resolve host: updates.nextcloud.com",
+        "Dec 03 03:25:01 rhel php[408220]: curl: (6) Could not resolve host: updates.nextcloud.com",
+        "Dec 03 03:27:30 rhel systemd-resolved[640]: Using degraded feature set UDP+EDNS0 instead of UDP for DNS server 192.168.1.1."
+      ],
+      "truncated": false
+    },
+    "logs rhel nextcloud-cron.service": {
+      "lines": [
+        "Dec 03 03:20:01 rhel php[408001]: curl: (6) Could not resolve host: updates.nextcloud.com",
+        "Dec 03 03:25:01 rhel php[408220]: curl: (6) Could not resolve host: updates.nextcloud.com",
+        "Dec 03 03:30:04 rhel systemd[1]: Finished nextcloud-cron.service - Nextcloud cron.php job.",
+        "Dec 03 03:35:03 rhel systemd[1]: Finished nextcloud-cron.service - Nextcloud cron.php job.",
+        "Dec 03 03:40:04 rhel systemd[1]: Finished nextcloud-cron.service - Nextcloud cron.php job.",
+        "Dec 03 04:05:04 rhel systemd[1]: Finished nextcloud-cron.service - Nextcloud cron.php job."
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1910402,
+      "load": [
+        0.2,
+        0.25,
+        0.3
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11390004,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 56595456,
+          "size_kb": 104806400,
+          "used_pct": 54
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "unit_status rhel nextcloud-cron.service": {
+      "Id": "nextcloud-cron.service",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-12-03 04:05:00 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 04:05:04 UTC",
+      "UnitFileState": "static"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "no_action"
+    ],
+    "allowed_fixes": []
+  }
+}

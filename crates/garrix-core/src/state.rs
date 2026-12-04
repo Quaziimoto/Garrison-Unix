@@ -262,6 +262,8 @@ pub struct CaretakerView {
     pub model_ok: Option<bool>,
     /// The host being looked into right now.
     pub investigating: Option<String>,
+    /// True while Garrix waits to check a fix on that host, after the model is done.
+    pub checking: bool,
     /// Suggestions and requests not yet marked done, newest first, at most 5.
     pub waiting: Vec<IncidentLine>,
     /// How many are waiting in all; `waiting` lists only the newest.

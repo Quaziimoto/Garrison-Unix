@@ -211,8 +211,10 @@ log in by key with no prompt: test with `ssh -o BatchMode=yes user@host true`.
 ## Caretaker outposts
 
 The caretaker on the Pi can ask your other machines what's wrong with them and fix a
-few simple things (on by default; see below). Each machine it may reach runs a small
-"outpost": the Pi logs in with its own SSH key and gets `garrix outpost`, nothing else.
+few simple things. Each machine it may reach runs a small "outpost": the Pi logs in with
+its own SSH key and gets `garrix outpost`, nothing else. The outpost allows fixes by
+default (see below), but the Pi asks for one only when you turn fixes on in Garrix (see
+"Caretaker fixes").
 
 **What the key can and cannot do.** The caretaker key can only run `garrix outpost`
 on the machine. That program answers a fixed set of questions (overview, a unit's
@@ -228,7 +230,9 @@ are never restarted or started, whatever the policy says: `sshd.service`, `ssh.s
 `networking.service`, `NetworkManager*`, `dhcpcd*`, `wpa_supplicant*`, `iwd.service`,
 `connman*`, `systemd-*`, `dbus*`, `garrix*`, `getty@*`, `serial-getty@*`, `autovt@*`,
 `user@*`, `display-manager.service`, `gdm.service`, `gdm3.service`, `sddm.service` and
-`lightdm.service` (a trailing `*` matches by prefix). The outpost asks systemd what a
+`lightdm.service`, `ssh.socket`, `sshd.socket`, `tailscaled*`, `wg-quick@*` and `ifup@*`
+(a trailing `*` matches by prefix). Only `.service` units are ever restarted: a timer,
+mount or socket is refused. The outpost asks systemd what a
 name really is first, so an alias of one of these is refused too. Every request is logged to the machine's journal (`journalctl -t garrix-outpost`).
 It is a separate key from the one used for SSH stats.
 
@@ -251,6 +255,9 @@ It is a separate key from the one used for SSH stats.
    `/etc/sudoers.d/garrix-outpost` allowing exactly that one command as root, and
    writes `/etc/garrix-outpost/outpost.toml` with every setting commented out, so the
    defaults apply and fixes are on; set `fixes = false` there to only let it look.
+   The `garrix-outpost` home, its `.ssh` and `authorized_keys` are owned by root (an
+   existing home is fixed on re-run), so the outpost user can change neither its key nor
+   the ledger directory.
    `--outpost-remove` undoes it; add `--purge` to also remove `outpost.toml`. The policy lives in its own directory, writable by root only;
    the outpost refuses every fix if the file or its directory is writable by anyone else.
    If the machine's `sshd_config` has `AllowUsers` or `AllowGroups`, add `garrix-outpost`
@@ -275,10 +282,10 @@ listening on `127.0.0.1:8081` only. The unit caps it at 3 GB of memory, a low CP
 and 3 threads, so the kiosk and Garrix's checks win when the Pi is busy. If the model is
 off, stopped or crashes, the wall keeps working; only the chat says the model is offline.
 
-**In this version the caretaker only looks.** It can read Garrix's state and ask the
-outposts questions, and it changes nothing: no restarts, no cleanups. Answers are slow on a
-Pi 5 (an estimate, not measured: roughly 10 to 60 seconds, longer when it looks at several
-machines). Part 4 will add `install.sh --caretaker`; until then, set it up by hand.
+**The caretaker looks, and fixes only when you let it.** It reads Garrix's state and asks
+the outposts questions. It changes nothing unless you turn fixes on (see "Caretaker
+fixes"). Answers are slow on a Pi 5 (an estimate, not measured: roughly 10 to 60 seconds,
+longer when it looks at several machines). Part 5 will add `install.sh --caretaker`; until then, set it up by hand.
 
 **Not verified yet:** the model's tool calling through llama.cpp's Qwen3.5 chat template
 (`--jinja`, and `enable_thinking: false` sent with each request) has not been tried on the
@@ -354,9 +361,10 @@ delete `/etc/systemd/system/garrix-model.service`, `/usr/local/share/garrix-mode
 ## Caretaker incidents
 
 With the caretaker on (`[caretaker] enabled = true`), Garrix opens an incident when
-something gets worse: a host goes `warn` or `down`, or a new error group at level error or
-critical appears. For the first two minutes after Garrix starts it only learns what is
-normal, so a problem that was already there does not open one.
+something gets worse: a host goes `warn` or `down`, a new error group at level error or
+critical appears, or a warning group rises to error. For the first two minutes after
+Garrix starts it only learns what is normal, so a problem that was already there does not
+open one.
 
 - Triggers for the same host within 60 seconds are one incident, and an open incident
   absorbs later triggers for its host. For 15 minutes after an incident closes, new
@@ -365,12 +373,16 @@ normal, so a problem that was already there does not open one.
 - When more than 10 incidents are open at once, the rest are closed as "needs you" without
   a look.
 - Incidents are looked into one at a time, in the order they opened. Each gets at most
-  `max_steps` tool calls and `max_minutes` of model time, then the model must conclude.
-  A chat question always gets the model before the next investigation step.
-- **Recommend-only in this version.** The model reads (Garrix's state, the outposts' read
-  tools) and ends with one of three outcomes: a suggestion for you, "nothing to do", or
-  "needs you". It never changes anything; fixes come in part 4.
-- A host that is down is closed at once as "needs you": there is nothing to look at.
+  `max_steps` tool calls and `max_minutes` of model time, then the model must conclude
+  (when the time runs out it gets one last minute to do so). A chat question always gets
+  the model before the next investigation step, and no step holds the model for more
+  than 110 seconds, so a waiting question is not turned away.
+- The model reads (Garrix's state, the outposts' read tools) and ends with one of four
+  outcomes: a suggestion for you, "nothing to do", "needs you", or "fixed". It changes
+  something only when fixes are on; see "Caretaker fixes".
+- A host that is down is closed as "needs you" without a look: there is nothing to look at.
+- While the model is offline, everything waits in the queue (still merged, and still
+  capped at 10), down hosts too. It is looked into, or closed, once the model is back.
 
 The wall's caretaker panel shows what waits on you: the diagnosis of each open suggestion
 or needs-you incident, the number of routine "nothing to do" incidents (counted, not
@@ -384,6 +396,8 @@ On the command line (these talk to the running Garrix like `garrix ask`; set
 garrix incidents [--days N]      # the last 7 days by default
 garrix recap                     # the last 5 closed incidents
 garrix recap ID                  # one incident: what it found and every tool call it made
+                                 # (ok, refused, may have run, or failed: unreachable,
+                                 # error, cancelled)
 garrix recap --day               # the last 24 hours and what waits on you
 garrix incident-done ID          # mark an incident dealt with; it leaves the panel
 ```
@@ -393,12 +407,101 @@ is written; a value that is not `HH:MM` is a config error, like any other bad se
 from what the model remembers; the model writes only the diagnosis and the suggestion
 (each at most 300 characters). Incident and tool-call records are kept 90 days.
 
+A suggestion is the model's, not Garrix's: error and log text from your machines reaches
+the model and can steer what it suggests. Check a suggestion before running it.
+`garrix recap ID` labels it `suggestion (from the model; check before running)`.
+
 `garrix serve --demo` shows all of this with no model and no machines: the caretaker is
-on, one demo host has an outpost with canned answers, and a scripted model plays the same
-turns each time. About two minutes after start a new error appears on the web host; a
-minute later its incident closes with a suggestion ("Demo: ..." and a note that nothing was
-checked on a real machine), and the panel shows it. Ask the caretaker in demo mode and the
-scripted model answers with a host count.
+on with fixes on, one demo host has an outpost with canned answers, and a scripted model
+plays the same turns each time. About two minutes after start a new error appears on the
+web host. A minute later the model looks: the host's errors name `php-fpm.service`, which
+the outpost lists as failed, so it restarts it. The panel says `checking rhel-server…` for
+a minute, then Garrix finds the unit running and the incident closes as "fixed" ("Demo:
+..." and a note that nothing was changed on a real machine). With fixes off, the same
+incident closes with a suggestion instead. Ask the caretaker in demo mode and the scripted
+model answers with a host count.
+
+## Caretaker fixes
+
+The caretaker can fix a few simple things itself. This is **off by default**: until you
+turn it on, it only looks and suggests. Turn it on with the "Let it fix things on its
+own" checkbox under Caretaker on the settings page, or in `/etc/garrix/garrix.toml`:
+
+```toml
+[caretaker]
+enabled = true
+fixes = true
+```
+
+No restart is needed either way. Garrix reads the switch before every step, so turning it
+off stops the next fix, even in an incident already under way. With fixes on, the model may use four tools, and nothing
+else:
+
+- `restart_unit`: restart one systemd service on a machine.
+- `vacuum_journal`: shrink the systemd journal to free disk space.
+- `clean_package_cache`: empty the package manager's cache.
+- `start_job`: run a check-in's job now, such as a missed backup. Only a unit that is a
+  `[[checkin]]`'s `unit` on that same host; anything else is refused.
+
+Every fix goes through the machine's outpost, so the outpost's own limits still apply: its
+`outpost.toml` policy, its rate limits, the units it never touches (ssh, networking,
+VPNs, Garrix itself and the rest listed under "Caretaker outposts"), and only `.service`
+units are restarted. On top of that, the Pi refuses a fourth fix of the same kind on the
+same host and unit once three have worked within 24 hours ("already fixed 3 times in 24 h; this needs the
+owner"). Something that keeps breaking needs you, not another restart.
+
+**The check after a fix.** An incident is "fixed" only when the fix held. 60 seconds after
+the model is done, Garrix looks again (the panel says `checking {host}…`):
+
+- after a restart, the unit must be `active`;
+- after starting a job, the job must be running or have finished with success;
+- after a journal vacuum or cache clean, every disk on that machine must be below
+  `disk_warn_pct`. A different disk that is still full fails this check too. That is on
+  purpose: when in doubt, Garrix asks you.
+
+It also looks again at what opened the incident. A service that logged the error must be
+`active` (a check-in's job must have run), and a disk warning must be gone. Restarting
+some other service while the one that broke is still down is not "fixed".
+
+If a check fails, the fix can't be checked, or the model said "fixed" with no fix that
+worked, the incident becomes "needs you". So does a fix the 24-hour guard refused. A fix
+that worked is never filed away as "nothing to do": once it holds, the incident is
+"fixed". The recap lists each fix on a `Changed:` line, and `garrix recap ID` shows the
+fix, the check and their results.
+
+**How long it can take.** Once a fix is sent, Garrix lets it finish, even past
+`max_minutes`. The outpost stops any call after 4 minutes. Then the model gets one last
+minute to conclude, Garrix waits 60 seconds, and reads the checks (a few seconds each,
+4 minutes at most). With the default `max_minutes = 5`, an incident with a fix takes
+about 11 minutes at most, plus the checks.
+
+**Fixes from chat.** With fixes on, the chat can apply the same four fixes when you ask
+it to. The outposts' limits and the `start_job` rule apply; the 24-hour repeat guard does
+not, and chat fixes don't count towards it. You asked, so it's your call. Each fix shows
+in the chat as it happens, e.g. `· restarted nginx.service on rhel: ok`, or why it was
+refused. A fix once sent always finishes, even if you close the chat or it runs out of
+time; if Garrix stops before it hears back, the record says it may have run.
+
+**Test the model first.** `garrix eval` runs 20 recorded incidents against the model and
+checks each conclusion, as if fixes were on. It never touches a real machine; it only
+talks to the model:
+
+```sh
+sudo -u garrix garrix -c /etc/garrix/garrix.toml eval               # all 20
+sudo -u garrix garrix -c /etc/garrix/garrix.toml eval --only NAME   # just one
+sudo -u garrix garrix -c /etc/garrix/garrix.toml eval --model-url http://127.0.0.1:8082
+                                                                    # another model
+```
+
+A scenario passes when the outcome is one it accepts, every fix the model tried is one the
+scenario allows, and a "fixed" came with a fix. A model that never concludes fails. It
+prints one line per scenario and `N/20 passed`, and exits 1 unless all pass. Each
+scenario gets `max_minutes` plus one last minute, so with the default of 5 a full run can
+take up to about 120 minutes on the Pi. The eval and Garrix's own caretaker compete for
+the one model, so run it when the caretaker is quiet, or turn the caretaker off first.
+
+Turn fixes on only after `garrix eval` passes on the Pi and a week of suggestions on the
+wall look right to you.
 
 ## What the installer sets up
 

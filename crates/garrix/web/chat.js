@@ -77,6 +77,9 @@
               const d = ev.data || {};
               if (ev.event === "tool") {
                 list.append(mk("div", "chat-tool", CM.toolLine(d)));
+              } else if (ev.event === "fix") {
+                const f = CM.fixLine(d);
+                list.append(mk("div", f.cls, f.text));
               } else if (ev.event === "text") {
                 if (!bubble.isConnected) list.append(bubble);
                 answer += d.delta || "";

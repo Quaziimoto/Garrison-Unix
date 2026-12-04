@@ -1,0 +1,113 @@
+{
+  "name": "unit-already-recovered",
+  "brief": "Incident on rhel. What Garrix noticed:\n- error on rhel from gitea.service: Failed to start gitea.service - Gitea (Git with a cup of tea).\nNow: rhel is ok: no reason given\ncpu 3%, memory 31%, disks: / 54%\nActive errors on rhel: 1\n- error from gitea.service: Failed to start gitea.service - Gitea (Git with a cup of tea).",
+  "hosts": [
+    "rhel"
+  ],
+  "checkins": [],
+  "answers": {
+    "homelab_status": {
+      "errors": [
+        {
+          "host": "rhel",
+          "source": "gitea.service",
+          "level": "error",
+          "message": "Failed to start gitea.service - Gitea (Git with a cup of tea).",
+          "count": 1,
+          "last_seen": 1796268600
+        }
+      ],
+      "errors_shown": 1,
+      "errors_total": 1,
+      "hosts": [
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs rhel": {
+      "lines": [
+        "Dec 03 03:30:22 rhel dnf-automatic[402500]: Upgraded: mariadb-server-3:10.11.10-1.el9.x86_64",
+        "Dec 03 03:30:24 rhel systemd[1]: Stopping mariadb.service - MariaDB 10.11 database server...",
+        "Dec 03 03:30:27 rhel gitea[1310]: 2026/12/03 03:30:27 ...les/storage/db.go:61:InitEngine() [E] dial tcp 127.0.0.1:3306: connect: connection refused",
+        "Dec 03 03:30:28 rhel systemd[1]: Failed to start gitea.service - Gitea (Git with a cup of tea).",
+        "Dec 03 03:30:33 rhel systemd[1]: Started mariadb.service - MariaDB 10.11 database server.",
+        "Dec 03 03:30:41 rhel systemd[1]: Started gitea.service - Gitea (Git with a cup of tea)."
+      ],
+      "truncated": false
+    },
+    "logs rhel gitea.service": {
+      "lines": [
+        "Dec 03 03:30:27 rhel gitea[1310]: 2026/12/03 03:30:27 ...les/storage/db.go:61:InitEngine() [E] dial tcp 127.0.0.1:3306: connect: connection refused",
+        "Dec 03 03:30:28 rhel systemd[1]: gitea.service: Main process exited, code=exited, status=1/FAILURE",
+        "Dec 03 03:30:28 rhel systemd[1]: gitea.service: Failed with result 'exit-code'.",
+        "Dec 03 03:30:28 rhel systemd[1]: Failed to start gitea.service - Gitea (Git with a cup of tea).",
+        "Dec 03 03:30:41 rhel systemd[1]: gitea.service: Scheduled restart job, restart counter is at 1.",
+        "Dec 03 03:30:41 rhel systemd[1]: Started gitea.service - Gitea (Git with a cup of tea).",
+        "Dec 03 03:30:42 rhel gitea[408610]: 2026/12/03 03:30:42 cmd/web.go:304:listen() [I] Listen: http://127.0.0.1:3000"
+      ],
+      "truncated": false
+    },
+    "overview rhel": {
+      "uptime_secs": 1910402,
+      "load": [
+        0.2,
+        0.25,
+        0.3
+      ],
+      "mem_total_kb": 16303856,
+      "mem_avail_kb": 11202318,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 56595456,
+          "size_kb": 104806400,
+          "used_pct": 54
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "unit_status rhel gitea.service": {
+      "Id": "gitea.service",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "Result": "success",
+      "NRestarts": "1",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-12-03 03:30:41 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 03:30:28 UTC",
+      "UnitFileState": "enabled"
+    },
+    "unit_status rhel mariadb.service": {
+      "Id": "mariadb.service",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStatus": "0",
+      "ActiveEnterTimestamp": "Thu 2026-12-03 03:30:33 UTC",
+      "InactiveEnterTimestamp": "Thu 2026-12-03 03:30:24 UTC",
+      "UnitFileState": "enabled"
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "no_action"
+    ],
+    "allowed_fixes": []
+  }
+}

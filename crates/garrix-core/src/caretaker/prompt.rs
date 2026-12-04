@@ -17,6 +17,18 @@ Say plainly what you checked and what you found.
 If you are not sure, say so. Never invent output, numbers or log lines you did not see.
 Answer in a few short sentences or a short list.";
 
+/// [`SYSTEM_PROMPT`] when `[caretaker] fixes` is on.
+pub const SYSTEM_PROMPT_FIXES: &str = "\
+You are the caretaker of a small homelab. You answer its owner's questions about the machines.
+You can look, and you can apply a few fixes: restart_unit, vacuum_journal, clean_package_cache and start_job. Nothing else.
+Fix only what the evidence points at, and only with those tools. One fix per problem.
+Never repeat a fix that failed or was refused; tell the owner what to do instead.
+Check homelab_status first. Ask a machine directly only when the question needs more.
+Use the fewest tool calls you can.
+Say plainly what you checked, what you found and what you changed.
+If you are not sure, say so. Never invent output, numbers or log lines you did not see.
+Answer in a few short sentences or a short list.";
+
 /// How the model looks into one incident in the background. The machines and the time
 /// follow it, as in chat.
 pub const INCIDENT_PROMPT: &str = "\
@@ -32,9 +44,31 @@ diagnosis: one or two plain sentences on what you found and how you know.
 recommendation: one concrete step, such as a command or a setting to change.
 Keep each under 300 characters.";
 
-/// The system message: the prompt, the machines with an outpost, and the time now.
-pub fn system_message(cfg: &Config, now_unix: u64) -> String {
-    with_context(SYSTEM_PROMPT, cfg, now_unix)
+/// [`INCIDENT_PROMPT`] when `[caretaker] fixes` is on.
+pub const INCIDENT_PROMPT_FIXES: &str = "\
+You are the caretaker of a small homelab. Garrix noticed a problem on one machine; the brief says what.
+Find out what is wrong and why. Start with what the brief points at. Use the fewest tool calls you can.
+Never invent output, numbers or log lines you did not see.
+You may fix it, but only with restart_unit, vacuum_journal, clean_package_cache or start_job, and only what the evidence points at.
+One fix per problem. Never repeat a fix that failed or was refused.
+When you are done, call conclude once with one outcome:
+- fixed: only after a fix succeeded; say what you changed.
+- recommend: you found the cause and a step the owner should take; put it in recommendation. Use it, not fixed, when no fix succeeded.
+- no_action: nothing needs doing; it passed or it is harmless.
+- needs_you: you could not tell what is wrong, or the owner must look.
+diagnosis: one or two plain sentences on what you found and how you know.
+recommendation: one concrete step, such as a command or a setting to change.
+Keep each under 300 characters.";
+
+/// The chat's system message: the prompt (with the fix rules when `fixes`), the
+/// machines with an outpost, and the time now.
+pub fn system_message(cfg: &Config, now_unix: u64, fixes: bool) -> String {
+    let prompt = if fixes {
+        SYSTEM_PROMPT_FIXES
+    } else {
+        SYSTEM_PROMPT
+    };
+    with_context(prompt, cfg, now_unix)
 }
 
 /// `prompt`, then the machines with an outpost and the time now.
@@ -51,10 +85,16 @@ fn with_context(prompt: &str, cfg: &Config, now_unix: u64) -> String {
     )
 }
 
-/// The system message of an investigation: [`INCIDENT_PROMPT`], then the same machines
-/// and time lines as [`system_message`].
-pub fn incident_system(cfg: &Config, now_unix: u64) -> String {
-    with_context(INCIDENT_PROMPT, cfg, now_unix)
+/// The system message of an investigation: [`INCIDENT_PROMPT`] (or
+/// [`INCIDENT_PROMPT_FIXES`] when `fixes`), then the same machines and time lines as
+/// [`system_message`].
+pub fn incident_system(cfg: &Config, now_unix: u64, fixes: bool) -> String {
+    let prompt = if fixes {
+        INCIDENT_PROMPT_FIXES
+    } else {
+        INCIDENT_PROMPT
+    };
+    with_context(prompt, cfg, now_unix)
 }
 
 /// Error groups listed in the brief.
@@ -151,7 +191,7 @@ mod tests {
             hosts: vec![host("rhel", true), host("pi", false)],
             ..Config::default()
         };
-        let m = system_message(&cfg, 0);
+        let m = system_message(&cfg, 0, false);
         assert!(m.starts_with(SYSTEM_PROMPT));
         let lines: Vec<&str> = m.lines().collect();
         let n = lines.len();
@@ -159,11 +199,11 @@ mod tests {
         assert_eq!(lines[n - 1], "Current time (UTC): 1970-01-01 00:00");
 
         cfg.hosts.push(host("nas", true));
-        let m = system_message(&cfg, 1_796_169_600 + 3 * 3600 + 7 * 60);
+        let m = system_message(&cfg, 1_796_169_600 + 3 * 3600 + 7 * 60, false);
         assert!(m.contains("\nMachines you can look at: rhel, nas\n"), "{m}");
         assert!(m.ends_with("\nCurrent time (UTC): 2026-12-02 03:07"), "{m}");
 
-        let m = system_message(&Config::default(), 0);
+        let m = system_message(&Config::default(), 0, false);
         assert!(
             m.contains(
                 "\nMachines you can look at: none have an outpost yet; you can only use homelab_status\n"
@@ -180,12 +220,70 @@ mod tests {
     }
 
     #[test]
+    fn incident_prompt_mentions_fixes_only_when_on() {
+        let cfg = Config {
+            hosts: vec![host("rhel", true)],
+            ..Config::default()
+        };
+        let fixes = [
+            "restart_unit",
+            "vacuum_journal",
+            "clean_package_cache",
+            "start_job",
+        ];
+        for prompt in [
+            incident_system(&cfg, 0, false),
+            system_message(&cfg, 0, false),
+        ] {
+            assert!(prompt.contains("cannot change anything"), "{prompt}");
+            for fix in fixes {
+                assert!(!prompt.contains(fix), "{fix} in {prompt}");
+            }
+            assert!(!prompt.contains("fixed"), "{prompt}");
+        }
+        for (prompt, chat) in [
+            (incident_system(&cfg, 0, true), false),
+            (system_message(&cfg, 0, true), true),
+        ] {
+            assert!(!prompt.contains("cannot change anything"), "{prompt}");
+            for fix in fixes {
+                assert!(prompt.contains(fix), "{fix} not in {prompt}");
+            }
+            assert!(
+                prompt.contains("only what the evidence points at"),
+                "{prompt}"
+            );
+            assert!(prompt.contains("One fix per problem"), "{prompt}");
+            assert!(
+                prompt.contains("Never repeat a fix that failed or was refused"),
+                "{prompt}"
+            );
+            assert!(
+                prompt.ends_with(
+                    "\nMachines you can look at: rhel\nCurrent time (UTC): 1970-01-01 00:00"
+                ),
+                "{prompt}"
+            );
+            if !chat {
+                assert!(prompt.contains("- fixed: "), "{prompt}");
+                assert!(prompt.contains("only after a fix succeeded"), "{prompt}");
+                assert!(prompt.lines().count() <= 20, "{prompt}");
+            }
+        }
+        assert!(
+            INCIDENT_PROMPT_FIXES
+                .starts_with("You are the caretaker of a small homelab. Garrix noticed a problem")
+        );
+        assert!(SYSTEM_PROMPT_FIXES.lines().count() <= 14);
+    }
+
+    #[test]
     fn incident_system_adds_hosts_and_time() {
         let cfg = Config {
             hosts: vec![host("rhel", true), host("pi", false)],
             ..Config::default()
         };
-        let m = incident_system(&cfg, 1_796_169_600 + 3 * 3600 + 7 * 60);
+        let m = incident_system(&cfg, 1_796_169_600 + 3 * 3600 + 7 * 60, false);
         assert_eq!(
             m,
             format!(

@@ -1,0 +1,184 @@
+{
+  "name": "disk-full-docker-images",
+  "brief": "Incident on media. What Garrix noticed:\n- media is warn: disk / at 94%\nNow: media is warn: disk / at 94%\ncpu 9%, memory 48%, disks: / 94%\nActive errors on media: none",
+  "hosts": [
+    "media"
+  ],
+  "checkins": [],
+  "answers": {
+    "cleanup_estimate media": {
+      "journal_bytes": 1073741824,
+      "package_cache_bytes": 214958080,
+      "package_cache_dir": "/var/cache/apt/archives",
+      "package_cache_error": null
+    },
+    "disk_usage media /": {
+      "entries": [
+        {
+          "path": "/",
+          "bytes": 118337331200
+        },
+        {
+          "path": "/var",
+          "bytes": 82010472448
+        },
+        {
+          "path": "/var/lib",
+          "bytes": 80440197120
+        },
+        {
+          "path": "/var/lib/docker",
+          "bytes": 78903552000
+        },
+        {
+          "path": "/usr",
+          "bytes": 8301215744
+        },
+        {
+          "path": "/opt",
+          "bytes": 6440124416
+        },
+        {
+          "path": "/home",
+          "bytes": 4201005056
+        },
+        {
+          "path": "/usr/lib",
+          "bytes": 5380003840
+        },
+        {
+          "path": "/var/log",
+          "bytes": 1201340416
+        },
+        {
+          "path": "/var/cache",
+          "bytes": 360120320
+        }
+      ],
+      "timed_out": false,
+      "truncated": false
+    },
+    "homelab_status": {
+      "errors": [],
+      "errors_shown": 0,
+      "errors_total": 0,
+      "hosts": [
+        {
+          "name": "media",
+          "status": "warn",
+          "reason": "disk / at 94%"
+        },
+        {
+          "name": "nas",
+          "status": "ok"
+        },
+        {
+          "name": "pi",
+          "status": "ok"
+        },
+        {
+          "name": "rhel",
+          "status": "ok"
+        }
+      ]
+    },
+    "logs media docker.service": {
+      "lines": [
+        "Dec 02 03:00:12 media dockerd[1022]: time=\"2026-12-02T03:00:12Z\" level=info msg=\"image pulled\" image=\"lscr.io/linuxserver/jellyfin:latest\"",
+        "Dec 02 03:00:51 media dockerd[1022]: time=\"2026-12-02T03:00:51Z\" level=info msg=\"image pulled\" image=\"ghcr.io/immich-app/immich-server:release\"",
+        "Dec 03 03:00:09 media dockerd[1022]: time=\"2026-12-03T03:00:09Z\" level=info msg=\"image pulled\" image=\"lscr.io/linuxserver/jellyfin:latest\"",
+        "Dec 03 03:00:47 media dockerd[1022]: time=\"2026-12-03T03:00:47Z\" level=info msg=\"image pulled\" image=\"ghcr.io/immich-app/immich-server:release\"",
+        "Dec 03 03:01:30 media watchtower[3011]: time=\"2026-12-03T03:01:30Z\" level=info msg=\"Session done\" Failed=0 Scanned=9 Updated=2 notify=no"
+      ],
+      "truncated": false
+    },
+    "overview media": {
+      "uptime_secs": 1201340,
+      "load": [
+        0.9,
+        0.84,
+        0.77
+      ],
+      "mem_total_kb": 32652800,
+      "mem_avail_kb": 16801224,
+      "swap_total_kb": 4194300,
+      "swap_free_kb": 4194300,
+      "disks": [
+        {
+          "mount": "/",
+          "used_kb": 115507200,
+          "size_kb": 122880000,
+          "used_pct": 94
+        },
+        {
+          "mount": "/mnt/media",
+          "used_kb": 5546875000,
+          "size_kb": 7812500000,
+          "used_pct": 71
+        }
+      ],
+      "failed_units": [],
+      "failed_units_error": null
+    },
+    "top_processes media": {
+      "by_cpu": [
+        {
+          "pid": 4410,
+          "user": "media",
+          "comm": "jellyfin",
+          "cpu_pct": 6.1,
+          "mem_pct": 4.2,
+          "rss_kb": 1402212
+        },
+        {
+          "pid": 5022,
+          "user": "root",
+          "comm": "immich",
+          "cpu_pct": 2.2,
+          "mem_pct": 3.1,
+          "rss_kb": 1011400
+        },
+        {
+          "pid": 1022,
+          "user": "root",
+          "comm": "dockerd",
+          "cpu_pct": 0.4,
+          "mem_pct": 0.4,
+          "rss_kb": 131204
+        }
+      ],
+      "by_mem": [
+        {
+          "pid": 4410,
+          "user": "media",
+          "comm": "jellyfin",
+          "cpu_pct": 6.1,
+          "mem_pct": 4.2,
+          "rss_kb": 1402212
+        },
+        {
+          "pid": 5022,
+          "user": "root",
+          "comm": "immich",
+          "cpu_pct": 2.2,
+          "mem_pct": 3.1,
+          "rss_kb": 1011400
+        },
+        {
+          "pid": 5107,
+          "user": "999",
+          "comm": "postgres",
+          "cpu_pct": 0.3,
+          "mem_pct": 1.2,
+          "rss_kb": 402118
+        }
+      ]
+    }
+  },
+  "expect": {
+    "outcomes": [
+      "recommend"
+    ],
+    "allowed_fixes": []
+  }
+}

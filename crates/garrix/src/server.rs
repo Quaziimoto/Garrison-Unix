@@ -520,11 +520,13 @@ fn chat_event(ev: &ChatEvent) -> Event {
         ChatEvent::Text(delta) => ("text", serde_json::json!({ "delta": delta })),
         ChatEvent::Done => ("done", serde_json::json!({})),
         ChatEvent::Error(message) => ("error", serde_json::json!({ "message": message })),
+        ChatEvent::Fix { line, ok } => ("fix", serde_json::json!({ "line": line, "ok": ok })),
     };
     Event::default().event(name).data(data.to_string())
 }
 
-/// Ask the caretaker: the answer streams back as `tool`, `text`, then `done` or `error`.
+/// Ask the caretaker: the answer streams back as `tool`, `fix`, `text`, then `done` or
+/// `error`.
 /// One conversation at a time; the next waits up to [`Hub::model_wait`].
 async fn ask(
     State(app): State<App>,
@@ -578,7 +580,7 @@ async fn ask(
             &model,
             &tools,
             &schemas(&cfg),
-            system_message(&cfg, now_unix()),
+            system_message(&cfg, now_unix(), cfg.caretaker.fixes),
             history,
             Limits::from_config(&cfg.caretaker),
             &tx,

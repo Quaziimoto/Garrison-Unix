@@ -102,7 +102,7 @@ enum Cmd {
         #[command(flatten)]
         remote: Remote,
     },
-    /// Ask the caretaker about the homelab (read-only).
+    /// Ask the caretaker about the homelab; with fixes on, it can apply them.
     Ask {
         /// The question; the words are joined with spaces.
         #[arg(required = true)]
@@ -123,6 +123,15 @@ enum Cmd {
         /// The tool's arguments as JSON, e.g. '{"unit":"nginx"}'.
         args: Option<String>,
     },
+    /// Run the caretaker's evaluation set against the local model, fixes on.
+    Eval {
+        /// Run only the scenario with this name.
+        #[arg(long)]
+        only: Option<String>,
+        /// The model to test [default: caretaker.model_url from the config]
+        #[arg(long)]
+        model_url: Option<String>,
+    },
 }
 
 // Its own root-only directory: /etc/garrix is writable by the garrix service user.
@@ -131,19 +140,23 @@ const OUTPOST_LEDGER: &str = "/var/lib/garrix-outpost/ledger.json";
 /// How long `garrix outpost` waits for its request (the error text says 10 s).
 const OUTPOST_STDIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The env override when set and not root; root always gets the built-in path.
+fn override_path(env: Option<std::ffi::OsString>, default: &str, euid: u32) -> PathBuf {
+    match env {
+        Some(p) if euid != 0 => PathBuf::from(p),
+        _ => PathBuf::from(default),
+    }
+}
+
 /// `garrix outpost`: one request on stdin, exactly one JSON line on stdout, exit 0.
 /// The answer, refusal or error is in the JSON.
 async fn outpost() {
     use garrix_core::outpost::{exec::SystemExec, fix, policy};
     use std::io::{Read, Write};
     // the env overrides are for tests; as root (under sudo) only the built-in paths count
-    let as_root = policy::running_as_root();
-    let path = |var: &str, default: &str| {
-        std::env::var_os(var)
-            .filter(|_| !as_root)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(default))
-    };
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let path = |var: &str, default: &str| override_path(std::env::var_os(var), default, euid);
     // one byte over the limit is enough for parse_request to refuse it as too large
     let limit = protocol::MAX_REQUEST_BYTES as u64 + 1;
     // read on a thread of its own, so a caller that never sends (or never closes
@@ -292,6 +305,42 @@ async fn outpost_call(
     Ok(())
 }
 
+/// `garrix eval`: one line per scenario, then the count. Exits 1 unless all pass.
+async fn run_eval(
+    path: &std::path::Path,
+    only: Option<String>,
+    model_url: Option<String>,
+) -> anyhow::Result<()> {
+    use garrix_core::caretaker::eval;
+    let cfg = Config::load(path).map_err(anyhow::Error::from)?;
+    let url = model_url.unwrap_or_else(|| cfg.caretaker.model_url.clone());
+    let mut scenarios = eval::builtin();
+    if let Some(name) = &only {
+        let names: Vec<String> = scenarios.iter().map(|s| s.name.clone()).collect();
+        scenarios.retain(|s| &s.name == name);
+        if scenarios.is_empty() {
+            anyhow::bail!(
+                "no scenario called \"{name}\"; scenarios: {}",
+                names.join(", ")
+            );
+        }
+    }
+    let model = garrix_core::caretaker::model::LlamaModel::new(&url);
+    let (steps, minutes) = (cfg.caretaker.max_steps, cfg.caretaker.max_minutes);
+    let total = scenarios.len();
+    let mut passed = 0;
+    for s in &scenarios {
+        let v = eval::run(&model, s, steps, minutes).await;
+        println!("{}", eval::line(&v));
+        passed += usize::from(v.pass);
+    }
+    println!("{passed}/{total} passed");
+    if passed < total {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 #[derive(clap::Args)]
 struct Remote {
     /// Garrix to talk to [default: $GARRIX_URL, then http://127.0.0.1:8080]
@@ -429,6 +478,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Ask { question, remote } => remote.client().ask(&question.join(" ")).await,
         Cmd::Outpost => unreachable!("answered before logging starts"),
         Cmd::OutpostCall { host, tool, args } => outpost_call(&path, &host, tool, args).await,
+        Cmd::Eval { only, model_url } => run_eval(&path, only, model_url).await,
         Cmd::Serve {
             demo: scenario,
             listen,
@@ -496,6 +546,19 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use garrix_core::outpost::protocol::Refusal;
+
+    #[test]
+    fn override_path_ignores_env_as_root() {
+        use std::ffi::OsString;
+        let env = || Some(OsString::from("/tmp/x"));
+        assert_eq!(override_path(env(), "/etc/d", 0), PathBuf::from("/etc/d"));
+        assert_eq!(
+            override_path(env(), "/etc/d", 1000),
+            PathBuf::from("/tmp/x")
+        );
+        assert_eq!(override_path(None, "/etc/d", 0), PathBuf::from("/etc/d"));
+        assert_eq!(override_path(None, "/etc/d", 1000), PathBuf::from("/etc/d"));
+    }
 
     #[test]
     fn outpost_log_line_names_tool_unit_outcome_and_done() {
