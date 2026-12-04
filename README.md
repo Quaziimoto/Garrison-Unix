@@ -303,7 +303,9 @@ first time:
 curl -fsSL https://raw.githubusercontent.com/Quaziimoto/Garrison-Unix/main/install.sh | sudo sh -s -- --caretaker
 ```
 
-It installs (or upgrades) Garrix as usual, then:
+It installs (or upgrades) Garrix as usual and, on a first install, starts it right away, so
+the wall comes up even if a caretaker step fails. It checks there is about 1.5 GB free for
+the model before anything else (and stops if there is less), then:
 
 - puts llama.cpp `b12774` in `/usr/local/lib/garrix-llama/`. The prebuilt release is
   used when the Pi's glibc is 2.38 or newer (Raspberry Pi OS trixie). On older systems
@@ -311,19 +313,20 @@ It installs (or upgrades) Garrix as usual, then:
   takes about 20 to 30 minutes on a Pi 5 and installs the build tools with `apt-get`.
   Either way it also installs `libgomp1` and `libssl3` from apt.
 - downloads the Qwen3.5-2B Q4_K_M model (from unsloth on Hugging Face, about 1.3 GB) to
-  `/usr/local/share/garrix-model/model.gguf`. It needs about 1.5 GB free and stops if
-  there is less.
+  `/usr/local/share/garrix-model/model.gguf`.
 - installs and starts the `garrix-model` service, and waits up to 3 minutes for the model
   to load.
-- makes the caretaker key, `/var/lib/garrix/caretaker_key`.
-- sets `[caretaker] enabled = true` in `/etc/garrix/garrix.toml` and restarts Garrix. It
-  never touches `fixes`, so fixes stay off.
+- makes the caretaker key, `/var/lib/garrix/caretaker_key` (as the `garrix` user).
+- sets `[caretaker] enabled = true` in `/etc/garrix/garrix.toml` (as the `garrix` user,
+  and only if it isn't on already) and restarts Garrix. It never touches `fixes`: they
+  stay off unless you turned them on, and the summary says which.
 
 Both downloads are checked against a pinned sha256 before they are used; a mismatch
-installs nothing. The last lines it prints are how to ask the caretaker something and
-the `--outpost` line to run on each machine it may look at (see "Caretaker outposts").
+installs nothing. A source build of llama.cpp checks the pinned git commit instead. The
+last lines it prints are how to ask the caretaker something and the `--outpost` line to
+run on each machine it may look at (see "Caretaker outposts").
 
-If a step fails, Garrix itself is already installed. Fix what the error says and run the
+If a step fails, Garrix itself is already installed (and running). Fix what the error says and run the
 same command again: it skips what is done, upgrades what is old, and keeps the caretaker
 key (the outposts trust it, so it is never replaced). If the model doesn't start, Garrix
 keeps working without it; look at `journalctl -u garrix-model -n 50`.

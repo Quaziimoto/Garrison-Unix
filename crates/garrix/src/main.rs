@@ -419,8 +419,11 @@ async fn main() -> anyhow::Result<()> {
         },
         Cmd::CaretakerOn => {
             let mut cfg = Config::load(&path).map_err(anyhow::Error::from)?;
-            cfg.caretaker.enabled = true;
-            cfg.save(&path).map_err(anyhow::Error::from)?;
+            // already on: saving again would drop comments and rotate the user's .bak away
+            if !cfg.caretaker.enabled {
+                cfg.caretaker.enabled = true;
+                cfg.save(&path).map_err(anyhow::Error::from)?;
+            }
             let fixes = if cfg.caretaker.fixes { "on" } else { "off" };
             println!("caretaker on in {} (fixes are {fixes})", path.display());
             Ok(())

@@ -32,6 +32,9 @@ DIE_HINT=""
 die() { printf '\033[31merror:\033[0m %s%s\n' "$*" "$DIE_HINT" >&2; exit 1; }
 # commands that change the running system; staging (--root) only prints them
 sys() { if [ -n "$ROOT" ]; then echo "   (staging, skipped) $*"; else "$@"; fi; }
+# as the garrix service user: /etc/garrix and /var/lib/garrix are its own, so root must not
+# write there (it would follow any symlink planted in them); staging runs it as the caller
+as_garrix() { if [ -n "$ROOT" ]; then "$@"; else runuser -u garrix -- "$@"; fi; }
 
 parse_args() {
   while [ $# -gt 0 ]; do
@@ -206,14 +209,19 @@ EOF
   sys chown root:root "$env"
 }
 
+# STARTED: this run already started Garrix (staging can't ask systemctl)
+STARTED=0
+garrix_active() { [ "$STARTED" -eq 1 ] || { [ -z "$ROOT" ] && systemctl is-active --quiet garrix; }; }
+
 start_service() {
   sys systemctl daemon-reload
-  if [ -z "$ROOT" ] && systemctl is-active --quiet garrix; then
+  if garrix_active; then
     say "Restarting Garrix"
-    systemctl restart garrix
+    sys systemctl restart garrix
   else
     say "Starting Garrix"
     sys systemctl enable --now garrix
+    STARTED=1
   fi
 }
 
@@ -281,11 +289,18 @@ summary() {
   fi
   if [ "$CARETAKER" -eq 1 ]; then
     echo
-    echo "   Caretaker: on (fixes off; see \"Caretaker fixes\" in the README)"
+    echo "   Caretaker: on (fixes $CARETAKER_FIXES; see \"Caretaker fixes\" in the README)"
     echo "   Ask it:    garrix ask \"is anything wrong?\""
-    echo "   On each machine it may look after:"
-    echo "   curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sudo sh -s -- --outpost \"$(cat "$ROOT$CARETAKER_KEY.pub")\""
-    echo "   then set outpost = true on that [[host]] in $ETC/garrix.toml"
+    pub=$(cat "$ROOT$CARETAKER_KEY.pub" 2>/dev/null || true)
+    # pasted into a shell inside double quotes: only a plain key and a plain comment
+    if [ "$(printf '%s\n' "$pub" | wc -l)" -eq 1 ] \
+      && printf '%s\n' "$pub" | LC_ALL=C grep -Eqx 'ssh-ed25519 [A-Za-z0-9+/=]+( [A-Za-z0-9._@-]+)?'; then
+      echo "   On each machine it may look after:"
+      echo "   curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sudo sh -s -- --outpost \"$pub\""
+      echo "   then set outpost = true on that [[host]] in $ETC/garrix.toml"
+    else
+      warn "$CARETAKER_KEY.pub isn't one plain ssh-ed25519 public key, so there's no --outpost line to show; the caretaker needs an ed25519 key (delete the .pub and run again to rebuild it from the key)"
+    fi
   fi
 }
 
@@ -389,6 +404,7 @@ llama_source() {
   lsrc="$WORK/llama.cpp"
   lrepo="https://github.com/ggml-org/llama.cpp.git"
   if command -v apt-get >/dev/null 2>&1; then
+    sys apt-get update || warn "apt-get update failed; trying the install anyway"
     sys apt-get install -y build-essential cmake git libssl-dev || die "couldn't install the llama.cpp build tools"
   fi
   # static libraries: a shared build would point its RPATH at $WORK, which is deleted
@@ -454,17 +470,32 @@ free_kb() {
   df -Pk "$d" | awk 'NR == 2 { print $4 }'
 }
 
-install_model() {
-  mwant=$(model_sha)
-  if [ -f "$ROOT$MODEL" ] && [ "$(sha256sum "$ROOT$MODEL" | cut -d' ' -f1)" = "$mwant" ]; then
-    say "The model is already in place ($MODEL)"
-    return
+# MODEL_OK: the model file is already the pinned one (checked once: hashing 1.3 GB takes a while)
+MODEL_OK=0
+check_model() {
+  if [ -f "$ROOT$MODEL" ] && [ "$(sha256sum "$ROOT$MODEL" | cut -d' ' -f1)" = "$(model_sha)" ]; then
+    MODEL_OK=1
   fi
+}
+
+# Before anything else of the caretaker's (llama.cpp may be a half-hour build)
+check_model_space() {
+  [ "$MODEL_OK" -eq 1 ] && return
+  # a stale half download doesn't count against the space
+  rm -f "$ROOT$MODEL.part"
   mneed=$((MODEL_BYTES / 1024 + 200 * 1024))
   mfree=$(free_kb "$ROOT$MODEL_DIR")
   case "$mfree" in ''|*[!0-9]*) die "can't tell how much space is free for $MODEL_DIR" ;; esac
   if [ "$mfree" -lt "$mneed" ]; then
     die "the model needs about 1.5 GB free in $(dirname $MODEL_DIR); only $((mfree / 1024)) MB free"
+  fi
+}
+
+install_model() {
+  mwant=$(model_sha)
+  if [ "$MODEL_OK" -eq 1 ]; then
+    say "The model is already in place ($MODEL)"
+    return
   fi
   command -v curl >/dev/null 2>&1 || die "curl is needed to download the model"
   murl="${GARRIX_MODEL_URL:-$MODEL_URL}"
@@ -491,32 +522,32 @@ setup_caretaker_key() {
   if [ -f "$key" ]; then
     say "Keeping the caretaker key $CARETAKER_KEY"
     if [ ! -f "$key.pub" ]; then
-      ssh-keygen -y -f "$key" > "$key.pub" || die "can't read the caretaker key $CARETAKER_KEY"
-      chmod 644 "$key.pub"
+      # the redirect too: written by garrix, not by root
+      as_garrix sh -c 'umask 022 && ssh-keygen -y -f "$1" > "$1.pub"' sh "$key" \
+        || die "can't read the caretaker key $CARETAKER_KEY"
     fi
     return
   fi
   command -v ssh-keygen >/dev/null 2>&1 || die "making the caretaker key needs ssh-keygen (apt-get install openssh-client)"
   mkdir -p "$(dirname "$key")"
-  ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null || die "ssh-keygen failed"
-  chmod 600 "$key"
-  chmod 644 "$key.pub"
-  sys chown garrix:garrix "$key" "$key.pub"
+  as_garrix ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null || die "ssh-keygen failed"
+  as_garrix chmod 600 "$key"
+  as_garrix chmod 644 "$key.pub"
   say "Made the caretaker key $CARETAKER_KEY"
 }
 
+# Garrix's config is the garrix user's: it saves it (and its .bak) itself, as that user
+CARETAKER_FIXES=off
 caretaker_on() {
-  cfg="$ROOT$ETC/garrix.toml"
-  "$ROOT$BIN" caretaker-on -c "$cfg"
-  # written by root: give them back to the service user, so the settings page can save
-  sys chown garrix:garrix "$cfg"
-  if [ -f "$cfg.bak" ]; then sys chown garrix:garrix "$cfg.bak"; fi
+  ct_out=$(as_garrix "$ROOT$BIN" caretaker-on -c "$ROOT$ETC/garrix.toml")
+  printf '%s\n' "$ct_out"
+  case "$ct_out" in *"(fixes are on)"*) CARETAKER_FIXES=on ;; esac
 }
 
 start_model() {
   sys systemctl daemon-reload
-  sys systemctl enable garrix-model
   mlog="Check: journalctl -u garrix-model -n 50"
+  sys systemctl enable garrix-model || warn "couldn't enable garrix-model; it won't start at boot. $mlog"
   if ! sys systemctl restart garrix-model; then
     warn "the model didn't start; Garrix keeps working without it. $mlog"
     return
@@ -525,7 +556,7 @@ start_model() {
   say "Waiting for the model to load (up to 3 minutes)"
   waited=0
   while [ "$waited" -lt 180 ]; do
-    if curl -fs http://127.0.0.1:8081/health >/dev/null 2>&1; then
+    if curl -fs -m 5 http://127.0.0.1:8081/health >/dev/null 2>&1; then
       say "the model is up"
       return
     fi
@@ -722,8 +753,15 @@ main() {
   setup_config
   [ "$JOURNALS" -eq 1 ] && setup_journals
   if [ "$CARETAKER" -eq 1 ]; then
-    # Garrix is installed but not yet restarted: after any error here, a re-run is the fix
+    # a first install: bring the wall up now, so it runs even if a caretaker step fails
+    garrix_active || start_service
+    # after any error here, a re-run is the fix
     DIE_HINT=" (Garrix itself is installed; once that's sorted, run the same command again)"
+    if [ -z "$ROOT" ]; then
+      command -v runuser >/dev/null 2>&1 || die "the caretaker steps need runuser (util-linux)"
+    fi
+    check_model
+    check_model_space
     install_llama
     install_model_unit
     install_model

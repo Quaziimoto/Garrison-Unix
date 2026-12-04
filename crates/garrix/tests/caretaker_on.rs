@@ -85,3 +85,26 @@ fn caretaker_on_bad_config_fails() {
     assert!(!out.status.success());
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "this is [not toml");
 }
+
+#[test]
+fn caretaker_on_when_already_on_saves_nothing() {
+    let dir = tmp("already");
+    let f = starter(&dir);
+    assert!(garrix(&["caretaker-on"], &f).status.success());
+    let bak = std::fs::read(dir.join("garrix.toml.bak")).unwrap();
+    let text = std::fs::read(&f).unwrap();
+    let out = garrix(&["caretaker-on"], &f);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("caretaker on in"), "{stdout}");
+    assert!(stdout.contains("(fixes are off)"), "{stdout}");
+    // the user's original stays in .bak, and the file isn't rewritten
+    assert!(
+        std::fs::read(dir.join("garrix.toml.bak")).unwrap() == bak,
+        ".bak was rewritten"
+    );
+    assert!(
+        std::fs::read(&f).unwrap() == text,
+        "the config was rewritten"
+    );
+}

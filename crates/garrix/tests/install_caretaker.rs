@@ -436,16 +436,32 @@ fn caretaker_install_end_to_end() {
         "{}",
         r.stdout
     );
-    // Garrix (re)starts once, after the caretaker is on
+    // a first install starts Garrix before the caretaker steps (so the wall is up even if
+    // one fails), then restarts it once, after the caretaker is on
     assert_eq!(
         r.stdout.matches("systemctl enable --now garrix\n").count(),
         1,
         "{}",
         r.stdout
     );
+    assert_eq!(
+        r.stdout.matches("systemctl restart garrix\n").count(),
+        1,
+        "{}",
+        r.stdout
+    );
+    let start = r.stdout.find("Starting Garrix").expect(&r.stdout);
+    let llama = r.stdout.find("Downloading llama-").expect(&r.stdout);
     let on = r.stdout.find("caretaker on in").expect(&r.stdout);
-    let start = r.stdout.find("Starting Garrix").unwrap();
-    assert!(on < start, "{}", r.stdout);
+    let restart = r.stdout.find("Restarting Garrix").expect(&r.stdout);
+    assert!(start < llama && on < restart, "{}", r.stdout);
+    // root never chowns the files the garrix user can plant symlinks next to
+    for line in r.stdout.lines().filter(|l| l.contains("chown")) {
+        assert!(
+            !line.contains("garrix.toml") && !line.contains("caretaker_key"),
+            "{line}"
+        );
+    }
     assert!(
         r.stdout.contains("systemctl restart garrix-model"),
         "{}",
@@ -517,6 +533,10 @@ fn model_checksum_mismatch_installs_nothing() {
 #[test]
 fn too_little_space_stops_before_download() {
     let i = Install::new("space").env("GARRIX_FREE_KB", "100000");
+    // a stale half download is removed before the space is measured
+    let part = i.path(&format!("{MODEL}.part"));
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, "half a model").unwrap();
     let r = i.run();
     assert!(!r.ok, "{}", r.stdout);
     assert!(
@@ -528,6 +548,121 @@ fn too_little_space_stops_before_download() {
     assert!(!i.path(MODEL).exists());
     assert!(!i.path(&format!("{MODEL}.part")).exists());
     assert!(i.path("/usr/local/bin/garrix").exists());
+    // checked before llama.cpp (maybe a half-hour build) ...
+    assert!(
+        !i.path("/usr/local/lib/garrix-llama").exists(),
+        "{}",
+        r.stdout
+    );
+    // ... and after Garrix was started, so the wall is up anyway
+    assert!(
+        r.stdout.contains("systemctl enable --now garrix\n"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn summary_says_when_fixes_are_on() {
+    let i = Install::new("fixes-on");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let cfg = i.path("/etc/garrix/garrix.toml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(text.contains("fixes = false"), "{text}");
+    std::fs::write(&cfg, text.replace("fixes = false", "fixes = true")).unwrap();
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("Caretaker: on (fixes on;"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn odd_public_key_is_not_printed() {
+    let i = Install::new("odd-pub");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let public = i.path(&format!("{KEY}.pub"));
+    std::fs::write(&public, "ssh-ed25519 AAAAC3Nz $(id) `id`\n").unwrap();
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains("--outpost"), "{}", r.stdout);
+    assert!(r.stderr.contains("caretaker_key.pub"), "{}", r.stderr);
+    assert!(r.stderr.contains("ed25519"), "{}", r.stderr);
+}
+
+/// Outside staging, root runs ssh-keygen and caretaker-on as the garrix user (through
+/// runuser) and chowns neither: /etc/garrix and /var/lib/garrix belong to that user, who
+/// could plant symlinks there for root to follow.
+#[test]
+fn key_and_config_are_written_as_the_garrix_user() {
+    let t = std::env::temp_dir().join(format!("garrix-install-asuser-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&t);
+    let bin = t.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = t.join("log");
+    let fake = |name: &str, body: &str| {
+        let f = bin.join(name);
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let l = log.display();
+    fake(
+        "runuser",
+        &format!(
+            "echo \"runuser $*\" >> {l}\n[ \"$1 $2 $3\" = '-u garrix --' ] || exit 9\nshift 3\nexec \"$@\""
+        ),
+    );
+    fake("chown", &format!("echo \"chown $*\" >> {l}"));
+    let etc = t.join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let cfg = etc.join("garrix.toml");
+    let out = Command::new(env!("CARGO_BIN_EXE_garrix"))
+        .args(["init", "--starter", "-c"])
+        .arg(&cfg)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let key = t.join("caretaker_key");
+    let script = format!(
+        "ROOT=; CARETAKER_KEY={key}; ETC={etc}; BIN={exe}; setup_caretaker_key; caretaker_on; \
+         rm {key}.pub; setup_caretaker_key",
+        key = key.display(),
+        etc = etc.display(),
+        exe = env!("CARGO_BIN_EXE_garrix"),
+    );
+    sourced(&[("PATH", &path)], &script);
+
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(!log.contains("chown"), "{log}");
+    assert!(
+        log.contains("runuser -u garrix -- ssh-keygen -q -t ed25519"),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "runuser -u garrix -- {} caretaker-on",
+            env!("CARGO_BIN_EXE_garrix")
+        )),
+        "{log}"
+    );
+    // the .pub rebuilt from a kept key, also as garrix
+    assert!(log.contains("ssh-keygen -y"), "{log}");
+    assert!(
+        log.lines()
+            .filter(|l| l.contains("ssh-keygen"))
+            .all(|l| l.starts_with("runuser -u garrix -- ")),
+        "{log}"
+    );
+    assert_eq!(mode(&key), 0o600);
+    assert_eq!(mode(&key.with_extension("pub")), 0o644);
+    assert!(Config::load(&cfg).unwrap().caretaker.enabled);
+    let _ = std::fs::remove_dir_all(&t);
 }
 
 #[test]
