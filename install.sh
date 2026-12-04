@@ -501,21 +501,75 @@ check_model() {
   fi
 }
 
+# Bytes of the model already downloaded by an earlier, cut-off run (0 if none)
+model_part_bytes() {
+  if plain_file "$ROOT$MODEL.part"; then stat -c %s "$ROOT$MODEL.part"; else echo 0; fi
+}
+
 # Before anything else of the caretaker's (llama.cpp may be a half-hour build)
 check_model_space() {
   [ "$MODEL_OK" -eq 1 ] && return
-  # a stale half download doesn't count against the space
-  rm -f "$ROOT$MODEL.part"
-  mneed=$((MODEL_BYTES / 1024 + 200 * 1024))
+  have=$(model_part_bytes)
+  # more than the whole model: not a half download of it
+  if [ "$have" -gt "$MODEL_BYTES" ]; then rm -f "$ROOT$MODEL.part"; have=0; fi
+  mneed=$(((MODEL_BYTES - have) / 1024 + 200 * 1024))
   mfree=$(free_kb "$ROOT$MODEL_DIR")
   case "$mfree" in ''|*[!0-9]*) die "can't tell how much space is free for $MODEL_DIR" ;; esac
   if [ "$mfree" -lt "$mneed" ]; then
-    die "the model needs about 1.5 GB free in $(dirname $MODEL_DIR); only $((mfree / 1024)) MB free"
+    if [ "$have" -eq 0 ]; then
+      die "the model needs about 1.5 GB free in $(dirname $MODEL_DIR); only $((mfree / 1024)) MB free"
+    fi
+    die "the rest of the model download needs about $((mneed / 1024)) MB free in $(dirname $MODEL_DIR); only $((mfree / 1024)) MB free"
   fi
 }
 
+# Download into $MODEL.part, going on from whatever is there. A try that got further than
+# the last is followed by another (a dropped connection), up to 20 tries; one that got
+# nowhere ends it, and the part so far stays for the next run. curl gives up on a
+# connection that stalls for a minute, so that it can be resumed too. Sets
+# FETCH_RESTARTED=1 if it had to begin again from nothing.
+FETCH_RESTARTED=0
+fetch_model() {
+  murl="$1"
+  tries=0
+  while [ "$tries" -lt 20 ]; do
+    tries=$((tries + 1))
+    before=$(model_part_bytes)
+    if [ "$before" -ge 1048576 ]; then
+      say "Resuming the model download at $((before / 1048576)) MB"
+    elif [ "$before" -gt 0 ]; then
+      say "Resuming the model download (less than 1 MB so far)"
+    fi
+    if curl -fL --retry 3 --retry-delay 5 --speed-limit 1024 --speed-time 60 \
+      -C - -o "$ROOT$MODEL.part" "$murl"; then return 0; else rc=$?; fi
+    # can't go on from this half: the server (or a proxy) ignores ranges (33), or the
+    # half is longer than a file:// source (36). Once a run, begin again from nothing.
+    # (HTTP 416, a half that is whole or too long, ends in 0: the checksum catches it.)
+    if [ "$before" -gt 0 ] && [ "$FETCH_RESTARTED" -eq 0 ]; then
+      case "$rc" in 33|36)
+        warn "the model download can't go on from the half already here; starting it again"
+        rm -f "$ROOT$MODEL.part"
+        FETCH_RESTARTED=1
+        continue ;;
+      esac
+    fi
+    [ "$(model_part_bytes)" -gt "$before" ] || return 1
+    warn "the model download stopped; going on from where it got to"
+  done
+  return 1
+}
+
+model_part_ok() { [ "$(sha256sum "$ROOT$MODEL.part" | cut -d' ' -f1)" = "$(model_sha)" ]; }
+
+fetch_model_or_die() {
+  fetch_model "$1" && return
+  if [ "$(model_part_bytes)" -gt 0 ]; then
+    die "can't download the model; what came is kept in $MODEL.part, and the next run goes on from there"
+  fi
+  die "can't download the model"
+}
+
 install_model() {
-  mwant=$(model_sha)
   if [ "$MODEL_OK" -eq 1 ]; then
     say "The model is already in place ($MODEL)"
     return
@@ -524,13 +578,27 @@ install_model() {
   murl="${GARRIX_MODEL_URL:-$MODEL_URL}"
   mkdir -p "$ROOT$MODEL_DIR"
   chmod 755 "$ROOT$MODEL_DIR"
-  say "Downloading the model (Qwen3.5-2B, about 1.3 GB)"
-  if ! curl -fL --retry 3 -o "$ROOT$MODEL.part" "$murl"; then
-    rm -f "$ROOT$MODEL.part"
-    die "can't download the model"
+  # anything that isn't a plain file where the half download goes is no half download
+  if [ -e "$ROOT$MODEL.part" ] && ! plain_file "$ROOT$MODEL.part"; then rm -rf "$ROOT$MODEL.part"; fi
+  resumed=0
+  [ "$(model_part_bytes)" -gt 0 ] && resumed=1
+  [ "$resumed" -eq 1 ] || say "Downloading the model (Qwen3.5-2B, about 1.3 GB)"
+  part_ok=0
+  # a half download that is in fact whole (the run stopped just before the move)
+  if [ "$resumed" -eq 1 ] && model_part_ok; then part_ok=1; fi
+  if [ "$part_ok" -eq 0 ]; then
+    fetch_model_or_die "$murl"
+    if model_part_ok; then
+      part_ok=1
+    elif [ "$resumed" -eq 1 ] && [ "$FETCH_RESTARTED" -eq 0 ]; then
+      # the earlier half wasn't a piece of this model: once more, from the start
+      rm -f "$ROOT$MODEL.part"
+      warn "the resumed model download didn't match its checksum; downloading it again from the start"
+      fetch_model_or_die "$murl"
+      if model_part_ok; then part_ok=1; fi
+    fi
   fi
-  mgot=$(sha256sum "$ROOT$MODEL.part" | cut -d' ' -f1)
-  if [ "$mgot" != "$mwant" ]; then
+  if [ "$part_ok" -eq 0 ]; then
     rm -f "$ROOT$MODEL.part"
     die "checksum mismatch for the model download"
   fi

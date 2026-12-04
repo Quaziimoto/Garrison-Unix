@@ -328,7 +328,10 @@ run on each machine it may look at (see "Caretaker outposts").
 
 If a step fails, Garrix itself is already installed (and running). Fix what the error says and run the
 same command again: it skips what is done, upgrades what is old, and keeps the caretaker
-key (the outposts trust it, so it is never replaced). If the model doesn't start, Garrix
+key (the outposts trust it, so it is never replaced). If the model download is cut off,
+it goes on from where it stopped: within the same run while it keeps getting further,
+and on the next run otherwise (the part so far waits in
+`/usr/local/share/garrix-model/model.gguf.part`). If the model doesn't start, Garrix
 keeps working without it; look at `journalctl -u garrix-model -n 50`.
 
 Then check and ask:

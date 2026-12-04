@@ -37,5 +37,11 @@ Collected at the end of part 5 (`install.sh --caretaker`). Plan:
   two directories themselves (`-h`, not recursive), and the key files are used only when
   they are plain files. A first attempt that moved the env file out and back was dropped
   in review: `mv` into a garrix-owned directory follows a planted link to a directory.
-- The model download doesn't resume (`curl -C -` was left out on purpose): a dropped
-  1.3 GB download starts over on the next run.
+- ~~The model download doesn't resume~~: fixed on branch `model-download-resume`
+  (2026-12-04). The `.part` is kept and resumed with `curl -C -`: within a run while each
+  try gets further (up to 20 tries; a connection stalled for a minute counts as dropped),
+  and on the next run otherwise. An HTTP error keeps the half. A half that can't be
+  resumed (curl 33: ranges ignored; 36: file://) or that fails its checksum after resuming
+  is downloaded once more from the start, at most once a run. HTTP 416 ends in exit 0
+  and the checksum catches it. Not tried against Hugging Face's CDN yet: check on the Pi
+  that a resume after Ctrl-C works.
