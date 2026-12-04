@@ -3,7 +3,7 @@
 //! or here).
 use anyhow::{Context, bail};
 use futures_util::StreamExt;
-use garrix_core::caretaker::records::{Action, Incident, IncidentState};
+use garrix_core::caretaker::records::{Action, Incident, IncidentState, call_target, verdict};
 use garrix_core::caretaker::runner::local_time;
 use garrix_core::errors::store::{Group, GroupState};
 use garrix_core::state::IncidentLine;
@@ -351,7 +351,7 @@ pub fn recaps(list: &[Incident], n: usize) -> String {
 pub const SUGGESTION_LABEL: &str = "suggestion (from the model; check before running)";
 
 /// One incident: its recap (the suggestion labelled as the model's), then one line per
-/// tool call: `HH:MM tool on host: ok|refused|failed`.
+/// tool call: `HH:MM tool unit on host: ok|refused|may have run|failed`.
 pub fn recap_detail(inc: &Incident, actions: &[Action]) -> String {
     let mut out = match inc.recap.as_deref() {
         Some(r) => r
@@ -367,19 +367,10 @@ pub fn recap_detail(inc: &Incident, actions: &[Action]) -> String {
         let time = local_time(a.at)
             .map(|t| format!("{:02}:{:02}", t.hour, t.minute))
             .unwrap_or_else(|| "--:--".into());
-        let what = match &a.host {
-            Some(h) => format!("{} on {h}", a.tool),
-            None => a.tool.clone(),
-        };
-        // only a refusal says so; unreachable hosts, errors and cancelled calls failed
-        let verdict = if a.ok {
-            "ok"
-        } else if a.result.starts_with("refused:") {
-            "refused"
-        } else {
-            "failed"
-        };
-        out.push_str(&format!("{time} {what}: {verdict}\n"));
+        let what = call_target(&a.tool, a.host.as_deref(), &a.args);
+        // only a refusal says so; unreachable hosts, errors and cancelled calls failed,
+        // except a fix cancelled after it was sent, which may have run
+        out.push_str(&format!("{time} {what}: {}\n", verdict(a)));
     }
     out
 }
@@ -478,11 +469,14 @@ mod tests {
         };
         let t = local_time(at).unwrap();
         let hm = format!("{:02}:{:02}", t.hour, t.minute);
+        let mut nginx = act("restart_unit", Some("pi"), true);
+        nginx.args = r#"{"host":"pi","unit":"nginx"}"#.into();
         let out = recap_detail(
             &inc,
             &[
                 act("unit_status", Some("pi"), true),
                 act("restart_unit", None, false),
+                nginx,
             ],
         );
         let lines: Vec<&str> = out.lines().collect();
@@ -490,6 +484,10 @@ mod tests {
         assert_eq!(lines[1], "more");
         assert_eq!(lines[2], format!("{hm} unit_status on pi: ok"));
         assert_eq!(lines[3], format!("{hm} restart_unit: refused"));
+        assert_eq!(
+            lines[4],
+            format!("{hm} restart_unit nginx.service on pi: ok")
+        );
     }
 
     fn action(tool: &str, ok: bool, result: &str) -> Action {
@@ -520,6 +518,11 @@ mod tests {
                 ),
                 action("overview", false, "pi is unreachable"),
                 action("unit_status", true, "{}"),
+                action(
+                    "vacuum_journal",
+                    false,
+                    "cancelled after it was sent; it may have run",
+                ),
             ],
         );
         let verdicts: Vec<&str> = out
@@ -527,7 +530,11 @@ mod tests {
             .skip(1)
             .map(|l| l.rsplit(": ").next().unwrap())
             .collect();
-        assert_eq!(verdicts, ["refused", "failed", "failed", "ok"], "{out}");
+        assert_eq!(
+            verdicts,
+            ["refused", "failed", "failed", "ok", "may have run"],
+            "{out}"
+        );
     }
 
     #[test]

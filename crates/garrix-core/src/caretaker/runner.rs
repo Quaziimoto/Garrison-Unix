@@ -1078,8 +1078,9 @@ mod tests {
                 >= Duration::from_secs(verify::VERIFY_SECS)
         );
         let recap = inc.recap.as_deref().unwrap();
+        assert!(recap.contains("Checked: unit_status on nas\n"), "{recap}");
         assert!(
-            recap.contains("Checked: restart_unit on nas, unit_status on nas"),
+            recap.contains("Changed: restart_unit nginx.service on nas (ok)"),
             "{recap}"
         );
         let s = hub.snapshot().caretaker;
@@ -1115,8 +1116,9 @@ mod tests {
         );
         let recap = inc.recap.as_deref().unwrap();
         assert!(recap.starts_with("nas: fixed — "), "{recap}");
+        assert!(recap.contains("Checked: unit_status on nas\n"), "{recap}");
         assert!(
-            recap.contains("Checked: restart_unit on nas, unit_status on nas"),
+            recap.contains("Changed: restart_unit nginx.service on nas (ok)"),
             "{recap}"
         );
         task.abort();

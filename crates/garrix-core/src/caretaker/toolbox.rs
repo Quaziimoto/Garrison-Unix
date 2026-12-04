@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use crate::caretaker::records::{ActionMode, NewAction};
+use crate::caretaker::records::{ActionMode, NewAction, SENT_THEN_CANCELLED};
 use crate::config::{Config, Host};
 use crate::hub::Hub;
 use crate::outpost::client;
@@ -402,8 +402,18 @@ pub struct HubToolbox {
     log: Option<(ActionMode, Option<i64>)>,
 }
 
-/// Text of the action left by a call that was dropped before it finished.
+/// Text of the action left by a call that was dropped before it finished. A fix
+/// dropped after it was sent leaves [`SENT_THEN_CANCELLED`] instead.
 const CANCELLED: &str = "cancelled: the conversation ended or ran out of time";
+
+/// How far a call got, for the action written if it is dropped.
+#[derive(Default)]
+struct Progress {
+    /// The machine, once the call has found it.
+    host: Option<String>,
+    /// A fix request went to the outpost.
+    sent_fix: bool,
+}
 
 /// Writes the call's action exactly once: on `finish`, or on drop if the
 /// call future was cancelled first.
@@ -413,8 +423,7 @@ struct ActionGuard {
     incident: Option<i64>,
     tool: String,
     args: String,
-    /// The machine, once the call has found it.
-    host: std::sync::Mutex<Option<String>>,
+    progress: std::sync::Mutex<Progress>,
     done: bool,
 }
 
@@ -447,11 +456,16 @@ impl Drop for ActionGuard {
         if self.done {
             return;
         }
-        let host = match self.host.lock() {
-            Ok(h) => h.clone(),
-            Err(e) => e.into_inner().clone(),
+        let (host, sent_fix) = {
+            let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+            (p.host.clone(), p.sent_fix)
         };
-        self.write(host.as_deref(), false, CANCELLED);
+        let result = if sent_fix {
+            SENT_THEN_CANCELLED
+        } else {
+            CANCELLED
+        };
+        self.write(host.as_deref(), false, result);
     }
 }
 
@@ -551,7 +565,7 @@ impl HubToolbox {
         cfg: &Config,
         name: &str,
         arguments: &str,
-        known: &std::sync::Mutex<Option<String>>,
+        progress: &std::sync::Mutex<Progress>,
     ) -> ToolOutcome {
         let outcome = |host: Option<&str>, ok: bool, text: String| {
             ToolOutcome::new(host.map(String::from), ok, text)
@@ -578,8 +592,8 @@ impl HubToolbox {
             );
         };
         let h = Some(host.name.as_str());
-        if let Ok(mut k) = known.lock() {
-            *k = Some(host.name.clone());
+        if let Ok(mut p) = progress.lock() {
+            p.host = Some(host.name.clone());
         }
         let mut body = Map::new();
         body.insert("tool".into(), json!(name));
@@ -595,6 +609,10 @@ impl HubToolbox {
             && let Some(why) = self.fix_refusal(cfg, host, &req)
         {
             return outcome(h, false, format!("refused: {why}"));
+        }
+        if req.is_fix() {
+            // from here on, a dropped call may still have changed the machine
+            progress.lock().unwrap_or_else(|e| e.into_inner()).sent_fix = true;
         }
         let (ok, text) = match self.caller.call(host, cfg, &req).await {
             Err(e) => (false, format!("could not reach {}: {e}", host.name)),
@@ -659,7 +677,7 @@ impl HubToolbox {
         &self,
         name: &str,
         arguments: &str,
-        known: &std::sync::Mutex<Option<String>>,
+        progress: &std::sync::Mutex<Progress>,
     ) -> ToolOutcome {
         if name == STATUS_TOOL {
             return ToolOutcome::new(None, true, self.status());
@@ -680,7 +698,7 @@ impl HubToolbox {
                 format!("unknown tool \"{name}\"; use one of: {}", names.join(", ")),
             );
         }
-        self.outpost(&cfg, name, arguments, known).await
+        self.outpost(&cfg, name, arguments, progress).await
     }
 }
 
@@ -703,12 +721,12 @@ impl Toolbox for HubToolbox {
             incident,
             tool: name.to_string(),
             args: first_chars(&compact(arguments), ARGS_LOG_CHARS).to_string(),
-            host: std::sync::Mutex::new(None),
+            progress: std::sync::Mutex::new(Progress::default()),
             done: false,
         });
-        let none = std::sync::Mutex::new(None);
-        let known = guard.as_ref().map_or(&none, |g| &g.host);
-        let outcome = self.run(name, arguments, known).await;
+        let unlogged = std::sync::Mutex::new(Progress::default());
+        let progress = guard.as_ref().map_or(&unlogged, |g| &g.progress);
+        let outcome = self.run(name, arguments, progress).await;
         if let Some(g) = guard {
             g.finish(&outcome);
         }
@@ -973,6 +991,26 @@ mod tests {
         assert_eq!(acts[0].tool, "overview");
         assert_eq!(acts[0].host.as_deref(), Some("rhel"));
         assert_eq!(acts[0].result, CANCELLED);
+    }
+
+    #[tokio::test]
+    async fn fix_cancelled_after_it_was_sent_may_have_run() {
+        let hub = Hub::new(toml::from_str(FIXES_ON).unwrap(), true);
+        let tb =
+            HubToolbox::with_caller(hub.clone(), Arc::new(Hang)).logging(ActionMode::Auto, Some(1));
+        let r = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            tb.call("restart_unit", r#"{"host":"rhel","unit":"nginx"}"#),
+        )
+        .await;
+        assert!(r.is_err());
+        let acts = hub.store().actions_for(1).unwrap();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(!acts[0].ok);
+        assert_eq!(
+            acts[0].result,
+            "cancelled after it was sent; it may have run"
+        );
     }
 
     #[tokio::test]

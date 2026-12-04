@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the caretaker keeps: incidents it looked into and every tool call it made.
 //! Recaps are built from the actions, never from the model's memory.
+use crate::caretaker::toolbox::is_fix_tool;
 use crate::errors::store::Store;
 use crate::outpost::protocol::unit_name;
 use rusqlite::{OptionalExtension, params};
@@ -129,6 +130,9 @@ pub struct NewAction<'a> {
     pub ok: bool,
     pub result: &'a str,
 }
+
+/// The result of a fix call dropped after it was sent: the outpost may have done it.
+pub const SENT_THEN_CANCELLED: &str = "cancelled after it was sent; it may have run";
 
 const INTERRUPTED: &str = "not finished: Garrix restarted or its config changed";
 const INC_COLS: &str = "id, host, triggers, opened_at, started_at, closed_at, state, outcome, diagnosis, recommendation, recap, done_at";
@@ -458,8 +462,25 @@ pub fn call_target(tool: &str, host: Option<&str>, args: &str) -> String {
     s
 }
 
-/// The recap shown on the wall and CLI, built only from what was recorded.
+/// How a call ended, in a word or two: `ok`, `refused`, `may have run` (a fix
+/// cancelled after it was sent) or `failed`.
+pub fn verdict(a: &Action) -> &'static str {
+    if a.ok {
+        "ok"
+    } else if a.result.starts_with("refused:") {
+        "refused"
+    } else if a.result == SENT_THEN_CANCELLED {
+        "may have run"
+    } else {
+        "failed"
+    }
+}
+
+/// The recap shown on the wall and CLI, built only from what was recorded: the reads
+/// under `Checked:`, then one `Changed:` line per fix call, however it ended.
 pub fn recap_text(inc: &Incident, actions: &[Action]) -> String {
+    let (fixes, reads): (Vec<&Action>, Vec<&Action>) =
+        actions.iter().partition(|a| is_fix_tool(&a.tool));
     let word = match inc.outcome {
         Some(Outcome::Recommend) => "suggestion",
         Some(Outcome::NoAction) => "nothing to do",
@@ -468,7 +489,7 @@ pub fn recap_text(inc: &Incident, actions: &[Action]) -> String {
         None => "open",
     };
     let mut seen: Vec<(String, u32)> = Vec::new();
-    for a in actions {
+    for a in &reads {
         let name = match &a.host {
             Some(h) => format!("{} on {h}", a.tool),
             None => a.tool.clone(),
@@ -492,7 +513,7 @@ pub fn recap_text(inc: &Incident, actions: &[Action]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let failed = actions.iter().filter(|a| !a.ok).count();
+    let failed = reads.iter().filter(|a| !a.ok).count();
     if failed > 0 {
         calls.push_str(&format!(" ({failed} refused or failed)"));
     }
@@ -505,6 +526,13 @@ pub fn recap_text(inc: &Incident, actions: &[Action]) -> String {
         format!("Seen: {}", inc.triggers.join("; ")),
         format!("Checked: {calls}"),
     ];
+    for a in fixes {
+        lines.push(format!(
+            "Changed: {} ({})",
+            call_target(&a.tool, a.host.as_deref(), &a.args),
+            verdict(a)
+        ));
+    }
     if let Some(r) = &inc.recommendation {
         lines.push(format!("Suggested: {r}"));
     }
@@ -917,16 +945,50 @@ mod tests {
             ok,
             result: String::new(),
         };
+        let with = |mut a: Action, args: &str, result: &str| {
+            a.args = args.into();
+            a.result = result.into();
+            a
+        };
         let actions = [
             mk("disk_usage", true),
             mk("disk_usage", true),
-            mk("restart_unit", false),
+            mk("logs", false),
+            with(
+                mk("restart_unit", false),
+                r#"{"host":"nas","unit":"nginx"}"#,
+                "refused: fixes are turned off",
+            ),
+            with(mk("vacuum_journal", true), r#"{"host":"nas"}"#, "{}"),
+            with(
+                mk("start_job", false),
+                r#"{"host":"nas","unit":"backup.service"}"#,
+                "error: exit 1",
+            ),
+            with(
+                mk("restart_unit", false),
+                r#"{"host":"nas","unit":"php-fpm"}"#,
+                SENT_THEN_CANCELLED,
+            ),
         ];
         assert_eq!(
             recap_text(&inc, &actions),
             "nas: suggestion — the cache fills the disk\n\
              Seen: disk full; backup late\n\
-             Checked: disk_usage on nas ×2, restart_unit on nas (1 refused or failed)\n\
+             Checked: disk_usage on nas ×2, logs on nas (1 refused or failed)\n\
+             Changed: restart_unit nginx.service on nas (refused)\n\
+             Changed: vacuum_journal on nas (ok)\n\
+             Changed: start_job backup.service on nas (failed)\n\
+             Changed: restart_unit php-fpm.service on nas (may have run)\n\
+             Suggested: clean the package cache"
+        );
+        // only fixes: nothing was read
+        assert_eq!(
+            recap_text(&inc, &actions[4..5]),
+            "nas: suggestion — the cache fills the disk\n\
+             Seen: disk full; backup late\n\
+             Checked: nothing\n\
+             Changed: vacuum_journal on nas (ok)\n\
              Suggested: clean the package cache"
         );
         inc.outcome = Some(Outcome::NoAction);
