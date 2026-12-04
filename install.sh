@@ -34,7 +34,8 @@ die() { printf '\033[31merror:\033[0m %s%s\n' "$*" "$DIE_HINT" >&2; exit 1; }
 sys() { if [ -n "$ROOT" ]; then echo "   (staging, skipped) $*"; else "$@"; fi; }
 # as the garrix service user: /etc/garrix and /var/lib/garrix are its own, so root must not
 # write there (it would follow any symlink planted in them); staging runs it as the caller
-as_garrix() { if [ -n "$ROOT" ]; then "$@"; else runuser -u garrix -- "$@"; fi; }
+# run as the garrix user, from / (the caller's directory may be root's own)
+as_garrix() { if [ -n "$ROOT" ]; then "$@"; else (cd / && runuser -u garrix -- "$@"); fi; }
 
 parse_args() {
   while [ $# -gt 0 ]; do
@@ -177,7 +178,14 @@ setup_user() {
   if getent group systemd-journal >/dev/null 2>&1; then sys usermod -aG systemd-journal garrix; fi
 }
 
+# /etc/garrix and /var/lib/garrix belong to the garrix user, who could plant links there
+# for root to follow. So root never writes, chmods or chowns anything inside them: it
+# hands over the two directories themselves (chown -h, not recursive: a hard link inside
+# would be followed), Garrix's own files are written as garrix, and the secrets live in
+# /etc/garrix.env, in root's own /etc.
+ENVFILE=/etc/garrix.env
 setup_config() {
+  sys chown -h garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
   cfg="$ROOT$ETC/garrix.toml"
   if [ -f "$cfg" ]; then
     say "Keeping your settings in $ETC/garrix.toml"
@@ -185,10 +193,14 @@ setup_config() {
     listen="0.0.0.0:8080"; [ "$LOCAL" -eq 1 ] && listen="127.0.0.1:8080"
     set -- init --starter --listen "$listen" -c "$cfg"
     [ "$JOURNALS" -eq 1 ] && set -- "$@" --receive-journals
-    "$ROOT$BIN" "$@" >/dev/null
+    as_garrix "$ROOT$BIN" "$@" >/dev/null
     say "Wrote a starter config: this machine, the example teams and news"
   fi
-  env="$ROOT$ETC/env"
+  setup_env
+}
+
+setup_env() {
+  env="$ROOT$ENVFILE"
   if [ ! -f "$env" ]; then
     token=$(head -c 24 /dev/urandom | base64 | tr -d '+/=\n')
     umask 077
@@ -205,9 +217,16 @@ EOF
     NEW_TOKEN="$token"
   fi
   chmod 600 "$env"
-  sys chown -R garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
   sys chown root:root "$env"
+  # where the secrets used to be (never read: the garrix user owns that directory)
+  if there "$ROOT$ETC/env"; then
+    warn "Garrix's secrets now live in $ENVFILE; copy any tokens you set in $ETC/env into it, then delete $ETC/env"
+  fi
 }
+
+# a plain file, not a link (a FIFO or a device would hang or worse)
+plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
 
 # STARTED: this run already started Garrix (staging can't ask systemctl)
 STARTED=0
@@ -261,11 +280,11 @@ uninstall() {
   rm -rf "$ROOT$SHARE" "$ROOT$LLAMA_DIR" "$ROOT$LLAMA_DIR.new" "$ROOT$MODEL_DIR"
   sys systemctl daemon-reload
   if [ "$PURGE" -eq 1 ]; then
-    rm -rf "$ROOT$ETC" "$ROOT$STATE"
+    rm -rf "$ROOT$ETC" "$ROOT$STATE" "$ROOT$ENVFILE"
     sys userdel garrix 2>/dev/null || true
     say "Removed settings and history too"
   else
-    say "Kept $ETC and $STATE (run again with --uninstall --purge to remove them)"
+    say "Kept $ETC, $ENVFILE and $STATE (run again with --uninstall --purge to remove them)"
   fi
 }
 
@@ -278,7 +297,7 @@ summary() {
   echo "   Settings:  http://$ip:8080/settings     (servers, teams, feeds, look)"
   if [ -n "${NEW_TOKEN:-}" ]; then
     echo "   Token:     $NEW_TOKEN"
-    echo "              (the settings page asks for it; it's also in $ETC/env)"
+    echo "              (the settings page asks for it; it's also in $ENVFILE)"
   fi
   echo "   Logs:      journalctl -u garrix -f"
   [ -n "${KIOSK_NOTE:-}" ] && echo "   $KIOSK_NOTE"
@@ -291,7 +310,11 @@ summary() {
     echo
     echo "   Caretaker: on (fixes $CARETAKER_FIXES; see \"Caretaker fixes\" in the README)"
     echo "   Ask it:    garrix ask \"is anything wrong?\""
-    pub=$(cat "$ROOT$CARETAKER_KEY.pub" 2>/dev/null || true)
+    pub=""
+    # the garrix user owns the file: a FIFO there must not hang the installer
+    if plain_file "$ROOT$CARETAKER_KEY.pub"; then
+      pub=$(timeout 5 head -c 4096 "$ROOT$CARETAKER_KEY.pub" 2>/dev/null || true)
+    fi
     # pasted into a shell inside double quotes: only a plain key and a plain comment
     if [ "$(printf '%s\n' "$pub" | wc -l)" -eq 1 ] \
       && printf '%s\n' "$pub" | LC_ALL=C grep -Eqx 'ssh-ed25519 [A-Za-z0-9+/=]+( [A-Za-z0-9._@-]+)?'; then
@@ -519,9 +542,14 @@ install_model() {
 # The key the caretaker reaches outposts with. Outposts trust it: never replace it.
 setup_caretaker_key() {
   key="$ROOT$CARETAKER_KEY"
+  if there "$key" && ! plain_file "$key"; then
+    die "$CARETAKER_KEY isn't a plain file; look at it, remove it (outposts then need the new key) and run again"
+  fi
   if [ -f "$key" ]; then
     say "Keeping the caretaker key $CARETAKER_KEY"
-    if [ ! -f "$key.pub" ]; then
+    if there "$key.pub" && ! plain_file "$key.pub"; then
+      warn "$CARETAKER_KEY.pub isn't a plain file; left alone"
+    elif [ ! -f "$key.pub" ]; then
       # the redirect too: written by garrix, not by root
       as_garrix sh -c 'umask 022 && ssh-keygen -y -f "$1" > "$1.pub"' sh "$key" \
         || die "can't read the caretaker key $CARETAKER_KEY"
@@ -530,7 +558,7 @@ setup_caretaker_key() {
   fi
   command -v ssh-keygen >/dev/null 2>&1 || die "making the caretaker key needs ssh-keygen (apt-get install openssh-client)"
   mkdir -p "$(dirname "$key")"
-  as_garrix ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null || die "ssh-keygen failed"
+  as_garrix ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null </dev/null || die "ssh-keygen failed"
   as_garrix chmod 600 "$key"
   as_garrix chmod 644 "$key.pub"
   say "Made the caretaker key $CARETAKER_KEY"
@@ -750,6 +778,9 @@ main() {
   get_files
   install_files
   setup_user
+  if [ -z "$ROOT" ]; then
+    command -v runuser >/dev/null 2>&1 || die "installing needs runuser (util-linux)"
+  fi
   setup_config
   [ "$JOURNALS" -eq 1 ] && setup_journals
   if [ "$CARETAKER" -eq 1 ]; then
@@ -757,9 +788,6 @@ main() {
     garrix_active || start_service
     # after any error here, a re-run is the fix
     DIE_HINT=" (Garrix itself is installed; once that's sorted, run the same command again)"
-    if [ -z "$ROOT" ]; then
-      command -v runuser >/dev/null 2>&1 || die "the caretaker steps need runuser (util-linux)"
-    fi
     check_model
     check_model_space
     install_llama
