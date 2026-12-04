@@ -14,6 +14,8 @@
 #   --version vX.Y.Z      install that release (default: the latest)
 #   --uninstall           remove garrix (keeps /etc/garrix and the history; add --purge to remove them)
 #   --root DIR            install into DIR instead of / for staging and tests: no users, no services
+#   --caretaker           also set up the caretaker's local model: llama.cpp's llama-server (pinned
+#                         and checksum-checked) and Qwen3.5-2B, as the garrix-model service
 #   --outpost "KEY"       on another machine: let the Pi's caretaker key (ssh-ed25519) run
 #                         `garrix outpost` here and nothing else (see "Caretaker outposts" in README.md)
 #   --outpost-remove      undo --outpost (keeps /etc/garrix-outpost/outpost.toml unless --purge)
@@ -21,7 +23,7 @@ set -eu
 
 REPO="Quaziimoto/Garrison-Unix"
 KIOSK=0; JOURNALS=0; LOCAL=0; SOURCE=0; VERSION=latest; UNINSTALL=0; PURGE=0; ROOT=""
-OUTPOST_KEY=""; OUTPOST_REMOVE=0
+OUTPOST_KEY=""; OUTPOST_REMOVE=0; CARETAKER=0
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -42,11 +44,15 @@ parse_args() {
       --root) shift; ROOT="${1:?--root needs a directory}"; ROOT="${ROOT%/}" ;;
       --outpost) shift; OUTPOST_KEY="${1:?--outpost needs the caretaker public key from the Pi}" ;;
       --outpost-remove) OUTPOST_REMOVE=1 ;;
-      -h|--help) sed -n '2,19p' "$0" 2>/dev/null || true; exit 0 ;;
+      --caretaker) CARETAKER=1 ;;
+      -h|--help) sed -n '2,21p' "$0" 2>/dev/null || true; exit 0 ;;
       *) die "unknown option $1 (see --help)" ;;
     esac
     shift
   done
+  if [ "$CARETAKER" -eq 1 ] && { [ -n "$OUTPOST_KEY" ] || [ "$OUTPOST_REMOVE$UNINSTALL" != 00 ]; }; then
+    die "--caretaker doesn't go with --outpost, --outpost-remove or --uninstall"
+  fi
   if [ -n "$OUTPOST_KEY" ] || [ "$OUTPOST_REMOVE" -eq 1 ]; then
     # before the root check, so a bad key is refused before anything else happens
     [ -n "$OUTPOST_KEY" ] && check_outpost_key "$OUTPOST_KEY"
@@ -69,7 +75,7 @@ STATE=/var/lib/garrix
 UNIT=/etc/systemd/system/garrix.service
 
 arch() {
-  case "$(uname -m)" in
+  case "${GARRIX_ARCH:-$(uname -m)}" in
     x86_64|amd64) echo x86_64 ;;
     aarch64|arm64) echo aarch64 ;;
     *) echo "" ;;
@@ -272,6 +278,160 @@ summary() {
   fi
 }
 
+# --- Caretaker: the local model (llama.cpp's llama-server) -------------------------------
+# llama.cpp stable v1.1.0. Nothing downloaded is used before its sha256 matches.
+LLAMA_TAG=b12774
+LLAMA_COMMIT=171527522610996f5f0acf12334e185156ca8f44
+LLAMA_SHA256_ARM64=068e15b27cfaf2733855c313baad26fbce84952cbb770500e806073c41aa4214
+LLAMA_SHA256_X64=ab5837cca2317cfb7ecb5f85b550934e7355cd9df74cdde6e106581457034dbb
+LLAMA_DIR=/usr/local/lib/garrix-llama
+MODEL_URL=https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf
+MODEL_SHA256=aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+MODEL_UNIT=/etc/systemd/system/garrix-model.service
+CARETAKER_ARCH_MSG="the caretaker needs a 64-bit OS (aarch64 or x86_64)"
+
+# llama.cpp's name for this machine's architecture in its release assets
+llama_arch() {
+  case "$(arch)" in
+    aarch64) echo arm64 ;;
+    x86_64) echo x64 ;;
+    *) echo "" ;;
+  esac
+}
+
+# The checksum to check: an override counts only with its URL override (a mirror or a test).
+llama_sha() {
+  if [ -n "${GARRIX_LLAMA_URL:-}" ] && [ -n "${GARRIX_LLAMA_SHA256:-}" ]; then
+    echo "$GARRIX_LLAMA_SHA256"; return
+  fi
+  case "$1" in
+    arm64) echo "$LLAMA_SHA256_ARM64" ;;
+    x64) echo "$LLAMA_SHA256_X64" ;;
+    *) die "no llama.cpp release for $1" ;;
+  esac
+}
+
+model_sha() {
+  if [ -n "${GARRIX_MODEL_URL:-}" ] && [ -n "${GARRIX_MODEL_SHA256:-}" ]; then
+    echo "$GARRIX_MODEL_SHA256"
+  else
+    echo "$MODEL_SHA256"
+  fi
+}
+
+# e.g. 2.41; empty when unknown (not glibc)
+glibc_version() {
+  if [ -n "${GARRIX_GLIBC_VERSION:-}" ]; then
+    echo "$GARRIX_GLIBC_VERSION"
+  else
+    getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true
+  fi
+}
+
+# llama.cpp's prebuilt binaries need glibc 2.38 or newer
+glibc_ok() {
+  gv=$(glibc_version)
+  case "$gv" in [0-9]*.[0-9]*) ;; *) return 1 ;; esac
+  gmajor=${gv%%.*}; gminor=${gv#*.}; gminor=${gminor%%.*}
+  case "$gmajor$gminor" in *[!0-9]*) return 1 ;; esac
+  [ "$gmajor" -gt 2 ] || { [ "$gmajor" -eq 2 ] && [ "$gminor" -ge 38 ]; }
+}
+
+# Swap a finished $ROOT$LLAMA_DIR.new into place, with its VERSION.
+llama_finish() {
+  printf '%s\n' "$LLAMA_TAG" > "$ROOT$LLAMA_DIR.new/VERSION"
+  chmod -R go-w "$ROOT$LLAMA_DIR.new"
+  sys chown -R root:root "$ROOT$LLAMA_DIR.new"
+  rm -rf "$ROOT$LLAMA_DIR"
+  mv "$ROOT$LLAMA_DIR.new" "$ROOT$LLAMA_DIR"
+  say "Installed llama.cpp $LLAMA_TAG in $LLAMA_DIR"
+}
+
+llama_prebuilt() {
+  la=$(llama_arch)
+  lname="llama-$LLAMA_TAG-bin-ubuntu-$la.tar.gz"
+  lbase="${GARRIX_LLAMA_URL:-https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG}"
+  lwant=$(llama_sha "$la")
+  command -v curl >/dev/null 2>&1 || die "curl is needed to download llama.cpp"
+  say "Downloading $lname"
+  curl -fsSL -o "$WORK/$lname.part" "$lbase/$lname" || die "can't download $lname; nothing installed"
+  lgot=$(sha256sum "$WORK/$lname.part" | cut -d' ' -f1)
+  if [ "$lgot" != "$lwant" ]; then
+    rm -f "$WORK/$lname.part"
+    die "checksum mismatch for $lname; nothing installed"
+  fi
+  mv "$WORK/$lname.part" "$WORK/$lname"
+  rm -rf "$WORK/llama"; mkdir -p "$WORK/llama"
+  tar -xzf "$WORK/$lname" -C "$WORK/llama"
+  [ -x "$WORK/llama/llama-$LLAMA_TAG/llama-server" ] || die "$lname has no llama-$LLAMA_TAG/llama-server; nothing installed"
+  mkdir -p "$ROOT$(dirname $LLAMA_DIR)"
+  rm -rf "$ROOT$LLAMA_DIR.new"
+  mv "$WORK/llama/llama-$LLAMA_TAG" "$ROOT$LLAMA_DIR.new"
+  llama_finish
+}
+
+llama_source() {
+  lsrc="$WORK/llama.cpp"
+  lrepo="https://github.com/ggml-org/llama.cpp.git"
+  if command -v apt-get >/dev/null 2>&1; then
+    sys apt-get install -y build-essential cmake git libssl-dev
+  fi
+  # static libraries: a shared build would point its RPATH at $WORK, which is deleted
+  set -- -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
+  if [ -n "$ROOT" ]; then
+    sys git clone --depth 1 --branch "$LLAMA_TAG" "$lrepo" "$lsrc"
+    sys test "\$(git -C $lsrc rev-parse HEAD)" = "$LLAMA_COMMIT"
+    sys cmake -S "$lsrc" "$@"
+    sys cmake --build build --target llama-server -j "$(nproc)"
+    sys cp "build/bin/*" "$LLAMA_DIR/"
+    return
+  fi
+  for c in git cmake make cc; do
+    command -v "$c" >/dev/null 2>&1 || die "building llama.cpp needs $c (git, cmake and a C/C++ compiler)"
+  done
+  git clone --depth 1 --branch "$LLAMA_TAG" "$lrepo" "$lsrc" || die "can't clone llama.cpp $LLAMA_TAG; nothing installed"
+  lhead=$(git -C "$lsrc" rev-parse HEAD)
+  [ "$lhead" = "$LLAMA_COMMIT" ] || die "llama.cpp $LLAMA_TAG is commit $lhead, not $LLAMA_COMMIT; nothing installed"
+  (cd "$lsrc" && cmake "$@" && cmake --build build --target llama-server -j "$(nproc)") \
+    || die "building llama.cpp failed; nothing installed"
+  mkdir -p "$ROOT$(dirname $LLAMA_DIR)"
+  rm -rf "$ROOT$LLAMA_DIR.new"; mkdir -p "$ROOT$LLAMA_DIR.new"
+  cp -a "$lsrc"/build/bin/. "$ROOT$LLAMA_DIR.new/"
+  llama_finish
+}
+
+# libgomp.so.1, libssl.so.3 and libcrypto.so.3 come from the system
+llama_runtime_libs() {
+  if command -v apt-get >/dev/null 2>&1; then
+    sys apt-get install -y libgomp1 libssl3 || sys apt-get install -y libgomp1 libssl3t64 \
+      || warn "couldn't install libgomp1 and libssl3; llama-server needs libgomp.so.1 and libssl.so.3"
+  else
+    warn "no apt here: make sure libgomp.so.1 and libssl.so.3 (with libcrypto.so.3) are installed for llama-server"
+  fi
+}
+
+install_llama() {
+  if [ "$(cat "$ROOT$LLAMA_DIR/VERSION" 2>/dev/null || true)" = "$LLAMA_TAG" ]; then
+    say "llama.cpp $LLAMA_TAG already installed"
+    return
+  fi
+  [ -n "$(arch)" ] || die "$CARETAKER_ARCH_MSG"
+  llama_runtime_libs
+  gv=$(glibc_version)
+  if glibc_ok; then
+    llama_prebuilt
+  else
+    warn "glibc ${gv:-unknown} is older than 2.38: building llama.cpp $LLAMA_TAG from source (about 20-30 minutes on a Pi 5)"
+    llama_source
+  fi
+}
+
+install_model_unit() {
+  mkdir -p "$ROOT$(dirname $MODEL_UNIT)"
+  install -m 644 "$SRC/deploy/garrix-model.service" "$ROOT$MODEL_UNIT"
+  sys systemctl daemon-reload
+}
+
 # --- Outposts: let the Pi's caretaker reach this machine -------------------------------
 # The caretaker key may run `garrix outpost` as root and nothing else: the forced command
 # in authorized_keys picks the program, `restrict` takes away shells, ptys and forwarding,
@@ -451,14 +611,20 @@ main() {
   if [ -n "$OUTPOST_KEY" ]; then setup_outpost; return; fi
   if [ "$OUTPOST_REMOVE" -eq 1 ]; then remove_outpost; return; fi
   if [ "$UNINSTALL" -eq 1 ]; then uninstall; return; fi
+  # before get_files, which would otherwise fall back to building from a checkout
+  if [ "$CARETAKER" -eq 1 ] && [ -z "$(arch)" ]; then die "$CARETAKER_ARCH_MSG"; fi
   get_files
   install_files
   setup_user
   setup_config
   [ "$JOURNALS" -eq 1 ] && setup_journals
   start_service
+  if [ "$CARETAKER" -eq 1 ]; then
+    install_llama
+    install_model_unit
+  fi
   [ "$KIOSK" -eq 1 ] && setup_kiosk
   summary
 }
 
-main "$@"
+[ "${GARRIX_INSTALL_NO_MAIN:-}" = 1 ] || main "$@"

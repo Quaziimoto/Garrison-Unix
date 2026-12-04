@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `install.sh --caretaker`, staged with `--root` into a temp dir. Every download is a
+//! `file://` fake built here: these tests never reach the network.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+const LLAMA_TAG: &str = "b12774";
+const PINNED_LLAMA_ARM64: &str = "068e15b27cfaf2733855c313baad26fbce84952cbb770500e806073c41aa4214";
+const PINNED_MODEL: &str = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223";
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn sh(cmd: &str, dir: &Path) {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cmd}: {out:?}");
+}
+
+fn sha256(file: &Path) -> String {
+    let out = Command::new("sha256sum").arg(file).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            std::fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+/// The fake downloads, built once per test binary (under target/, as they hold a copy of
+/// the garrix binary).
+struct Fakes {
+    release_url: String,
+    llama_url: String,
+    llama_sha: String,
+    model_url: String,
+    model_sha: String,
+}
+
+fn fakes() -> &'static Fakes {
+    static FAKES: OnceLock<Fakes> = OnceLock::new();
+    FAKES.get_or_init(|| {
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("install-fakes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // fakes left by earlier runs whose process is gone
+        for e in std::fs::read_dir(env!("CARGO_TARGET_TMPDIR"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(pid) = name.strip_prefix("install-fakes-")
+                && !Path::new("/proc").join(pid).exists()
+            {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+
+        // a Garrix release for aarch64 (the harness's default GARRIX_ARCH), holding this build
+        let rel = d.join("release");
+        let g = d.join("stage/garrix");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_garrix"), g.join("garrix")).unwrap();
+        copy_dir(&repo().join("deploy"), &g.join("deploy"));
+        std::fs::copy(
+            repo().join("garrix.example.toml"),
+            g.join("garrix.example.toml"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&rel).unwrap();
+        sh(
+            "tar -czf ../release/garrix-aarch64-linux.tar.gz garrix",
+            &d.join("stage"),
+        );
+        sh("sha256sum garrix-aarch64-linux.tar.gz > SHA256SUMS", &rel);
+        std::fs::remove_dir_all(d.join("stage")).unwrap();
+
+        // llama.cpp's prebuilt tarball
+        let l = d.join("llama-stage").join(format!("llama-{LLAMA_TAG}"));
+        std::fs::create_dir_all(&l).unwrap();
+        std::fs::write(
+            l.join("llama-server"),
+            "#!/bin/sh\necho 'version: 1 (fake b12774)'\n",
+        )
+        .unwrap();
+        std::fs::write(l.join("libfake.so"), "not really a library\n").unwrap();
+        sh(
+            &format!("chmod 755 llama-{LLAMA_TAG}/llama-server"),
+            &d.join("llama-stage"),
+        );
+        let llama = d.join("llama");
+        std::fs::create_dir_all(&llama).unwrap();
+        let mut llama_sha = String::new();
+        for a in ["arm64", "x64"] {
+            let name = format!("llama-{LLAMA_TAG}-bin-ubuntu-{a}.tar.gz");
+            sh(
+                &format!("tar -czf ../llama/{name} llama-{LLAMA_TAG}"),
+                &d.join("llama-stage"),
+            );
+            if a == "arm64" {
+                llama_sha = sha256(&llama.join(&name));
+            }
+        }
+
+        let model = d.join("model.gguf");
+        std::fs::write(&model, "GGUF fake model\n").unwrap();
+
+        Fakes {
+            release_url: format!("file://{}", rel.display()),
+            llama_url: format!("file://{}", llama.display()),
+            llama_sha,
+            model_sha: sha256(&model),
+            model_url: format!("file://{}", model.display()),
+        }
+    })
+}
+
+/// One run of install.sh: a fresh `--root`, the fakes wired in through the override env vars.
+pub struct Install {
+    pub root: PathBuf,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+pub struct Run {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Install {
+    pub fn new(tag: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("garrix-install-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let f = fakes();
+        let env = [
+            ("GARRIX_ARCH", "aarch64"),
+            ("GARRIX_GLIBC_VERSION", "2.41"),
+            ("GARRIX_FREE_KB", "100000000"),
+            ("GARRIX_RELEASE_URL", &f.release_url),
+            ("GARRIX_LLAMA_URL", &f.llama_url),
+            ("GARRIX_LLAMA_SHA256", &f.llama_sha),
+            ("GARRIX_MODEL_URL", &f.model_url),
+            ("GARRIX_MODEL_SHA256", &f.model_sha),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        Install {
+            root,
+            args: vec!["--caretaker".into()],
+            env,
+        }
+    }
+
+    /// Set (or replace) an environment variable for the run.
+    pub fn env(mut self, key: &str, value: &str) -> Self {
+        self.env.retain(|(k, _)| k != key);
+        self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Replace the flags (`--root R` is always added).
+    pub fn args(mut self, args: &[&str]) -> Self {
+        self.args = args.iter().map(|a| a.to_string()).collect();
+        self
+    }
+
+    pub fn path(&self, p: &str) -> PathBuf {
+        self.root.join(p.trim_start_matches('/'))
+    }
+
+    pub fn run(&self) -> Run {
+        let mut c = Command::new("sh");
+        c.arg(repo().join("install.sh"))
+            .args(&self.args)
+            .arg("--root")
+            .arg(&self.root);
+        clean_env(&mut c);
+        c.envs(self.env.iter().map(|(k, v)| (k, v)));
+        let out = c.output().unwrap();
+        Run {
+            ok: out.status.success(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+}
+
+impl Drop for Install {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// No GARRIX_* from the environment running the tests leaks into the script.
+fn clean_env(c: &mut Command) {
+    for (k, _) in std::env::vars() {
+        if k.starts_with("GARRIX_") {
+            c.env_remove(k);
+        }
+    }
+}
+
+/// Source install.sh without running main, then run `script` (e.g. `llama_sha arm64`).
+fn sourced(env: &[(&str, &str)], script: &str) -> String {
+    let mut c = Command::new("sh");
+    c.arg("-c")
+        .arg(format!(". ./install.sh; {script}"))
+        .current_dir(repo());
+    clean_env(&mut c);
+    c.env("GARRIX_INSTALL_NO_MAIN", "1")
+        .envs(env.iter().copied());
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn prebuilt_llama_is_installed() {
+    let i = Install::new("prebuilt");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let dir = i.path("/usr/local/lib/garrix-llama");
+    assert!(dir.join("llama-server").is_file(), "{}", r.stdout);
+    assert!(dir.join("libfake.so").is_file());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("VERSION")).unwrap().trim(),
+        LLAMA_TAG
+    );
+    let unit = std::fs::read_to_string(i.path("/etc/systemd/system/garrix-model.service")).unwrap();
+    assert!(
+        unit.contains("ExecStart=/usr/local/lib/garrix-llama/llama-server "),
+        "{unit}"
+    );
+
+    // a second run leaves it alone
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("llama.cpp b12774 already installed"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn llama_checksum_mismatch_installs_nothing() {
+    let i = Install::new("mismatch").env("GARRIX_LLAMA_SHA256", &"0".repeat(64));
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(r.stderr.contains("checksum mismatch"), "{}", r.stderr);
+    assert!(!i.path("/usr/local/lib/garrix-llama").exists());
+}
+
+#[test]
+fn checksum_override_needs_its_url() {
+    assert_eq!(
+        sourced(&[("GARRIX_LLAMA_SHA256", "bad")], "llama_sha arm64"),
+        PINNED_LLAMA_ARM64
+    );
+    assert_eq!(
+        sourced(
+            &[
+                ("GARRIX_LLAMA_SHA256", "bad"),
+                ("GARRIX_LLAMA_URL", "file:///x")
+            ],
+            "llama_sha arm64"
+        ),
+        "bad"
+    );
+    assert_eq!(
+        sourced(&[("GARRIX_MODEL_SHA256", "bad")], "model_sha"),
+        PINNED_MODEL
+    );
+    assert_eq!(
+        sourced(
+            &[
+                ("GARRIX_MODEL_SHA256", "bad"),
+                ("GARRIX_MODEL_URL", "file:///x")
+            ],
+            "model_sha"
+        ),
+        "bad"
+    );
+}
+
+#[test]
+fn glibc_version_is_compared_as_numbers() {
+    let ok = |v: &str| {
+        sourced(
+            &[("GARRIX_GLIBC_VERSION", v)],
+            "if glibc_ok; then echo yes; else echo no; fi",
+        )
+    };
+    assert_eq!(ok("2.41"), "yes");
+    assert_eq!(ok("2.38"), "yes");
+    assert_eq!(ok("2.36"), "no");
+    assert_eq!(ok("2.4"), "no");
+    assert_eq!(ok("3.0"), "yes");
+}
+
+#[test]
+fn old_glibc_builds_from_source() {
+    let i = Install::new("source").env("GARRIX_GLIBC_VERSION", "2.36");
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let both = format!("{}{}", r.stdout, r.stderr);
+    assert!(
+        both.contains("building llama.cpp b12774 from source"),
+        "{both}"
+    );
+    assert!(
+        r.stdout.contains("(staging, skipped) git clone"),
+        "{}",
+        r.stdout
+    );
+    assert!(!i.path("/usr/local/lib/garrix-llama").exists());
+}
+
+#[test]
+fn unsupported_arch_is_refused() {
+    let i = Install::new("arch").env("GARRIX_ARCH", "armv7l");
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(
+        r.stderr
+            .contains("the caretaker needs a 64-bit OS (aarch64 or x86_64)"),
+        "{}",
+        r.stderr
+    );
+    assert!(!i.path("/usr/local/lib/garrix-llama").exists());
+    assert!(
+        !i.path("/usr/local/bin/garrix").exists(),
+        "refused before installing anything"
+    );
+}
+
+#[test]
+fn caretaker_conflicts_with_outpost_and_uninstall() {
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake garrix-caretaker";
+    for args in [
+        &["--caretaker", "--uninstall"][..],
+        &["--caretaker", "--outpost-remove"][..],
+        &["--caretaker", "--outpost", key][..],
+    ] {
+        let i = Install::new("conflict").args(args);
+        let r = i.run();
+        assert!(!r.ok, "{args:?}: {}", r.stdout);
+        assert!(
+            r.stderr
+                .contains("--caretaker doesn't go with --outpost, --outpost-remove or --uninstall"),
+            "{args:?}: {}",
+            r.stderr
+        );
+        assert!(!i.path("/usr/local/bin/garrix").exists());
+    }
+}
