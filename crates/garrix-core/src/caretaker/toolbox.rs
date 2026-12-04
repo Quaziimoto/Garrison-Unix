@@ -53,11 +53,16 @@ const FIXES_OFF: &str = "fixes are turned off";
 
 /// Why the repeat guard refuses a fix: `already fixed 3 times in 24 h; this needs the
 /// owner`.
-fn repeated() -> String {
+pub fn repeated() -> String {
     format!(
         "already fixed {REPEAT_LIMIT} times in {} h; this needs the owner",
         REPEAT_WINDOW_SECS / 3600
     )
+}
+
+/// The result the repeat guard leaves on a fix it refused.
+pub fn repeat_refusal() -> String {
+    format!("refused: {}", repeated())
 }
 
 /// Whether `name` is one of the four fix tools.
@@ -277,7 +282,8 @@ impl OutpostCaller for SshCaller {
 }
 
 /// The demo's outposts: canned answers shaped like the real ones, so nothing is asked of a
-/// real machine. A restart is remembered, so the unit is active afterwards.
+/// real machine. Only [`DEMO_FAILED_UNIT`] is failed; a restart is remembered, so it
+/// is active afterwards.
 #[derive(Default)]
 struct DemoCaller {
     /// The (host, unit) pairs restarted so far.
@@ -314,7 +320,9 @@ impl DemoCaller {
                     "failed_units_error": null,
                 }))
             }
-            Request::UnitStatus { unit } if self.was_restarted(&host.name, unit) => {
+            Request::UnitStatus { unit }
+                if unit != DEMO_FAILED_UNIT || self.was_restarted(&host.name, unit) =>
+            {
                 Response::data(json!({
                     "Id": unit,
                     "LoadState": "loaded",
@@ -629,7 +637,7 @@ impl HubToolbox {
                 ));
             }
         }
-        if !matches!(self.log, Some((ActionMode::Auto, _))) {
+        if matches!(self.log, Some((ActionMode::Chat, _))) {
             // chat fixes are the owner's: neither counted nor refused by the guard
             return None;
         }
@@ -1167,6 +1175,13 @@ mod tests {
                 .await
                 .ok
         );
+        // a toolbox that logs nothing is not the owner's chat: the guard holds
+        let unlogged = HubToolbox::with_caller(hub.clone(), fake.clone());
+        assert_eq!(
+            unlogged.call("restart_unit", nginx).await.text,
+            repeat_refusal()
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
         // chat is neither counted nor refused
         let chat =
             HubToolbox::with_caller(hub.clone(), fake.clone()).logging(ActionMode::Chat, None);
@@ -1234,6 +1249,11 @@ mod tests {
         };
         let before = ask(unit.clone()).await.data.unwrap();
         assert_eq!(before["ActiveState"], "failed");
+        // only the demo's failed unit is failed
+        let nginx = Request::UnitStatus {
+            unit: "nginx.service".into(),
+        };
+        assert_eq!(ask(nginx).await.data.unwrap()["ActiveState"], "active");
         let restart = ask(Request::RestartUnit {
             unit: "php-fpm.service".into(),
         })

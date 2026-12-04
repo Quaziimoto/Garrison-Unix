@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Checking after a fix: [`VERIFY_SECS`] after an investigation in which a fix
-//! succeeded, Garrix reads again what each fix should have changed. An incident closes
-//! `fixed` only if every check held, and a `fixed` claim with no successful fix is
-//! `needs_you`.
+//! succeeded, Garrix reads again what each fix should have changed and what triggered
+//! the incident. An incident closes `fixed` only if every check held; a `fixed` claim
+//! with no successful fix, or a fix the repeat guard refused, is `needs_you`.
 use serde_json::{Value, json};
 
 use crate::caretaker::investigate::Conclusion;
-use crate::caretaker::records::{Action, Outcome};
-use crate::caretaker::toolbox::{Toolbox, cap_to, is_fix_tool};
+use crate::caretaker::records::{Action, Outcome, call_target};
+use crate::caretaker::toolbox::{Toolbox, cap_to, is_fix_tool, repeat_refusal, repeated};
 use crate::config::Config;
 use crate::outpost::protocol::unit_name;
 
@@ -16,6 +16,9 @@ pub const VERIFY_SECS: u64 = 60;
 
 /// The diagnosis when the model said `fixed` but no fix succeeded.
 pub const NO_FIX: &str = "said fixed, but no fix succeeded";
+
+/// The diagnosis when a fix succeeded but was never checked.
+const UNCHECKED: &str = "a fix was made but not checked";
 
 /// Why a [`Check::Unknown`] did not hold.
 const UNKNOWN: &str = "could not tell what the fix changed";
@@ -35,6 +38,8 @@ pub enum Check {
     /// A fix whose record does not say what it changed (its arguments were cut, or
     /// it has no host). It never holds: Garrix does not call unchecked work fixed.
     Unknown { tool: String },
+    /// A check of what triggered the incident, not of a fix.
+    Trigger(Box<Check>),
 }
 
 impl Check {
@@ -45,6 +50,19 @@ impl Check {
             Check::JobRan { host, unit } => format!("start of {unit} on {host}"),
             Check::DiskBelow { host, .. } => format!("disk cleanup on {host}"),
             Check::Unknown { tool } => tool.clone(),
+            Check::Trigger(c) => format!("{}, which triggered the incident,", c.target()),
+        }
+    }
+
+    /// What the check is about: `nginx.service on nas`, `disk on nas`.
+    fn target(&self) -> String {
+        match self {
+            Check::UnitActive { host, unit } | Check::JobRan { host, unit } => {
+                format!("{unit} on {host}")
+            }
+            Check::DiskBelow { host, .. } => format!("disk on {host}"),
+            Check::Unknown { tool } => tool.clone(),
+            Check::Trigger(c) => c.target(),
         }
     }
 
@@ -76,6 +94,7 @@ impl Check {
                 format!("{} (limit {pct:.0}%)", over.join(", "))
             }
             Check::Unknown { .. } => UNKNOWN.into(),
+            Check::Trigger(c) => c.detail(data),
         }
     }
 
@@ -87,6 +106,7 @@ impl Check {
             }
             Check::DiskBelow { host, .. } => Some(("overview", json!({"host": host}))),
             Check::Unknown { .. } => None,
+            Check::Trigger(c) => c.read(),
         }
     }
 }
@@ -98,10 +118,62 @@ fn unit_of(args: &str) -> Option<String> {
     Some(unit_name(raw).unwrap_or_else(|_| raw.to_string()))
 }
 
-/// One check per distinct successful fix, in the order they were made. Failed fixes
-/// and reads give none; disk checks are one per host. A successful fix whose record
-/// does not say what it changed gives [`Check::Unknown`], so it fails closed.
-pub fn checks(actions: &[Action], cfg: &Config) -> Vec<Check> {
+/// What one of an incident's triggers says should be well again once it is fixed: a
+/// service that logged an error is running (a check-in's job has run), and a disk
+/// warning is gone. Other triggers say nothing Garrix can read back.
+fn trigger_check(trigger: &str, cfg: &Config) -> Option<Check> {
+    // "nas is warn: tcp 22 failing (refused), disk / at 91%"
+    if let Some((host, reasons)) = trigger.split_once(" is warn: ") {
+        let disk = reasons
+            .split(", ")
+            .any(|r| r.starts_with("disk ") && r.ends_with('%'));
+        return (disk && !host.contains(' ')).then(|| Check::DiskBelow {
+            host: host.to_string(),
+            pct: cfg.thresholds.disk_warn_pct,
+        });
+    }
+    // "error on nas from nginx.service: upstream timed out"
+    let rest = trigger
+        .strip_prefix("error on ")
+        .or_else(|| trigger.strip_prefix("critical on "))?;
+    let (host, rest) = rest.split_once(" from ")?;
+    let (source, _) = rest.split_once(": ")?;
+    if host.contains(' ') || !source.ends_with(".service") || unit_name(source).ok()? != source {
+        return None;
+    }
+    let (host, unit) = (host.to_string(), source.to_string());
+    let job = cfg.checkins.iter().any(|c| {
+        c.host.as_deref() == Some(host.as_str())
+            && c.unit.as_deref().and_then(|u| unit_name(u).ok()) == Some(unit.clone())
+    });
+    Some(if job {
+        Check::JobRan { host, unit }
+    } else {
+        Check::UnitActive { host, unit }
+    })
+}
+
+/// One check per distinct successful fix, in the order they were made, then one per
+/// trigger that names something to read back and is not already checked. Failed fixes
+/// and reads give none; disk checks are one per host. Nothing is checked unless a fix
+/// succeeded. A successful fix whose record does not say what it changed gives
+/// [`Check::Unknown`], so it fails closed.
+pub fn checks(actions: &[Action], triggers: &[String], cfg: &Config) -> Vec<Check> {
+    let mut out = fix_checks(actions, cfg);
+    if out.is_empty() {
+        return out;
+    }
+    for c in triggers.iter().filter_map(|t| trigger_check(t, cfg)) {
+        let wrapped = Check::Trigger(Box::new(c.clone()));
+        if !out.contains(&c) && !out.contains(&wrapped) {
+            out.push(wrapped);
+        }
+    }
+    out
+}
+
+/// The checks of the successful fixes alone.
+fn fix_checks(actions: &[Action], cfg: &Config) -> Vec<Check> {
     let mut out: Vec<Check> = Vec::new();
     for a in actions.iter().filter(|a| a.ok && is_fix_tool(&a.tool)) {
         let check = a.host.clone().and_then(|host| match a.tool.as_str() {
@@ -142,6 +214,7 @@ pub fn holds(check: &Check, data: &Value) -> bool {
             .as_array()
             .is_some_and(|d| !d.is_empty() && d.iter().all(|m| below(m, *pct))),
         Check::Unknown { .. } => false,
+        Check::Trigger(c) => holds(c, data),
     }
 }
 
@@ -172,19 +245,45 @@ pub async fn verify(tools: &impl Toolbox, checks: &[Check]) -> Result<(), String
     Ok(())
 }
 
-/// The conclusion to close with: `fixed` needs a successful fix, and a check that did
-/// not hold makes any outcome `needs_you`.
-pub fn settle(c: Conclusion, any_fix_ok: bool, verified: Option<Result<(), String>>) -> Conclusion {
+/// The conclusion to close with, from the model's and the incident's actions:
+/// - a fix the repeat guard refused makes it `needs_you`, with the guard's reason;
+/// - `fixed` needs a successful fix;
+/// - a check that did not hold makes any outcome `needs_you`;
+/// - a successful fix concluded `no_action` is `fixed` when its checks held, so it
+///   is never hidden.
+pub fn settle(
+    c: Conclusion,
+    actions: &[Action],
+    verified: Option<Result<(), String>>,
+) -> Conclusion {
     let needs_you = |diagnosis: String| Conclusion {
         outcome: Outcome::NeedsYou,
         diagnosis,
         recommendation: c.recommendation.clone(),
     };
+    let guard = repeat_refusal();
+    if let Some(a) = actions
+        .iter()
+        .find(|a| !a.ok && is_fix_tool(&a.tool) && a.result == guard)
+    {
+        let target = call_target(&a.tool, a.host.as_deref(), &a.args);
+        return needs_you(format!("{target}: {}", repeated()));
+    }
+    let any_fix_ok = actions.iter().any(|a| a.ok && is_fix_tool(&a.tool));
     if c.outcome == Outcome::Fixed && !any_fix_ok {
         return needs_you(NO_FIX.into());
     }
-    if let Some(Err(e)) = verified {
+    if let Some(Err(e)) = &verified {
         return needs_you(format!("the fix did not hold: {e}"));
+    }
+    if any_fix_ok && matches!(c.outcome, Outcome::Fixed | Outcome::NoAction) {
+        if verified.is_none() {
+            return needs_you(UNCHECKED.into());
+        }
+        return Conclusion {
+            outcome: Outcome::Fixed,
+            ..c
+        };
     }
     c
 }
@@ -195,7 +294,7 @@ mod tests {
 
     use super::*;
     use crate::caretaker::records::ActionMode;
-    use crate::caretaker::toolbox::ToolOutcome;
+    use crate::caretaker::toolbox::{ToolOutcome, repeat_refusal};
 
     fn action(tool: &str, host: &str, args: Value, ok: bool) -> Action {
         Action {
@@ -251,7 +350,7 @@ mod tests {
             action("clean_package_cache", "pi", json!({"host": "pi"}), false),
         ];
         assert_eq!(
-            checks(&acts, &cfg()),
+            checks(&acts, &[], &cfg()),
             vec![
                 Check::UnitActive {
                     host: "nas".into(),
@@ -267,7 +366,7 @@ mod tests {
                 },
             ]
         );
-        assert!(checks(&acts[..2], &cfg()).is_empty());
+        assert!(checks(&acts[..2], &[], &cfg()).is_empty());
     }
 
     #[test]
@@ -318,7 +417,7 @@ mod tests {
         cut.args = format!("{{\"host\":\"nas\",\"unit\":\"{}", "x".repeat(290));
         let mut no_host = action("vacuum_journal", "nas", json!({"host": "nas"}), true);
         no_host.host = None;
-        let found = checks(&[cut.clone(), no_host], &cfg());
+        let found = checks(&[cut.clone(), no_host], &[], &cfg());
         assert_eq!(
             found,
             vec![
@@ -338,7 +437,7 @@ mod tests {
             Err("restart_unit did not hold: could not tell what the fix changed".into())
         );
         assert!(t.seen.lock().unwrap().is_empty(), "nothing to read");
-        let c = settle(concl(Outcome::Fixed), true, Some(r));
+        let c = settle(concl(Outcome::Fixed), &[fix_ok()], Some(r));
         assert_eq!(c.outcome, Outcome::NeedsYou);
         assert_eq!(
             c.diagnosis,
@@ -347,7 +446,7 @@ mod tests {
         // only the failed fix: still nothing to check
         let mut failed = cut;
         failed.ok = false;
-        assert!(checks(&[failed], &cfg()).is_empty());
+        assert!(checks(&[failed], &[], &cfg()).is_empty());
     }
 
     fn concl(outcome: Outcome) -> Conclusion {
@@ -358,23 +457,144 @@ mod tests {
         }
     }
 
+    fn fix_ok() -> Action {
+        action(
+            "restart_unit",
+            "nas",
+            json!({"host": "nas", "unit": "nginx"}),
+            true,
+        )
+    }
+
     #[test]
     fn settle_cases() {
+        let ok = [fix_ok()];
         let fixed = concl(Outcome::Fixed);
-        assert_eq!(settle(fixed.clone(), true, Some(Ok(()))), fixed);
-        let c = settle(fixed.clone(), false, None);
+        assert_eq!(settle(fixed.clone(), &ok, Some(Ok(()))), fixed);
+        let c = settle(fixed.clone(), &[], None);
         assert_eq!(c.outcome, Outcome::NeedsYou);
         assert_eq!(c.diagnosis, NO_FIX);
-        let c = settle(fixed.clone(), true, Some(Err("x did not hold: y".into())));
+        let c = settle(fixed.clone(), &ok, Some(Err("x did not hold: y".into())));
         assert_eq!(c.outcome, Outcome::NeedsYou);
         assert_eq!(c.diagnosis, "the fix did not hold: x did not hold: y");
+        // fixed is only ever said after checks that held
+        assert_eq!(settle(fixed, &ok, None).outcome, Outcome::NeedsYou);
         // a fix made, then a suggestion: a check that failed still needs the owner
         let rec = concl(Outcome::Recommend);
-        assert_eq!(settle(rec.clone(), true, Some(Ok(()))), rec);
-        assert_eq!(settle(rec.clone(), false, None), rec);
+        assert_eq!(settle(rec.clone(), &ok, Some(Ok(()))), rec);
+        assert_eq!(settle(rec.clone(), &[], None), rec);
         assert_eq!(
-            settle(rec, true, Some(Err("e".into()))).outcome,
+            settle(rec, &ok, Some(Err("e".into()))).outcome,
             Outcome::NeedsYou
+        );
+    }
+
+    #[test]
+    fn a_fix_that_held_is_not_hidden_as_no_action() {
+        let ok = [fix_ok()];
+        let none = concl(Outcome::NoAction);
+        let c = settle(none.clone(), &ok, Some(Ok(())));
+        assert_eq!(c.outcome, Outcome::Fixed);
+        assert_eq!(c.diagnosis, "restarted nginx");
+        let c = settle(none.clone(), &ok, Some(Err("x did not hold: y".into())));
+        assert_eq!(c.outcome, Outcome::NeedsYou);
+        // no fix: no_action stays
+        assert_eq!(settle(none.clone(), &[], None), none);
+        let mut failed = fix_ok();
+        failed.ok = false;
+        assert_eq!(settle(none.clone(), &[failed], None), none);
+    }
+
+    #[test]
+    fn the_repeat_guard_needs_the_owner() {
+        let mut refused = fix_ok();
+        refused.ok = false;
+        refused.result = repeat_refusal();
+        for outcome in [
+            Outcome::NoAction,
+            Outcome::Recommend,
+            Outcome::Fixed,
+            Outcome::NeedsYou,
+        ] {
+            let c = settle(concl(outcome), std::slice::from_ref(&refused), None);
+            assert_eq!(c.outcome, Outcome::NeedsYou, "{outcome:?}");
+            assert_eq!(
+                c.diagnosis,
+                "restart_unit nginx.service on nas: already fixed 3 times in 24 h; this needs the owner"
+            );
+        }
+        // other refusals do not
+        let mut off = refused.clone();
+        off.result = "refused: fixes are turned off".into();
+        let rec = concl(Outcome::Recommend);
+        assert_eq!(settle(rec.clone(), &[off], None), rec);
+    }
+
+    #[test]
+    fn checks_from_triggers() {
+        let mut cfg = cfg();
+        cfg.checkins = toml::from_str::<Config>(
+            "[[checkin]]\nname = \"backup\"\nevery_hours = 24\nhost = \"nas\"\nunit = \"backup\"\n",
+        )
+        .unwrap()
+        .checkins;
+        let triggers: Vec<String> = [
+            "error on nas from php-fpm.service: child exited on signal 11",
+            "nas is warn: tcp 22 failing (refused), disk /var at 91%, memory at 95%",
+            "critical on nas from kernel: Out of memory",
+            "error on nas from nginx.service: upstream timed out",
+            "error on nas from backup.service: Failed with result 'exit-code'",
+            "error on nas from checkin:backup: missed its check-in",
+            "error on nas from sshd: error: kex_exchange_identification",
+            "nas is down: unreachable: no answer",
+            "…and 3 more",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let restart = action(
+            "restart_unit",
+            "nas",
+            json!({"host": "nas", "unit": "nginx"}),
+            true,
+        );
+        let trig = |c: Check| Check::Trigger(Box::new(c));
+        assert_eq!(
+            checks(std::slice::from_ref(&restart), &triggers, &cfg),
+            vec![
+                Check::UnitActive {
+                    host: "nas".into(),
+                    unit: "nginx.service".into()
+                },
+                trig(Check::UnitActive {
+                    host: "nas".into(),
+                    unit: "php-fpm.service".into()
+                }),
+                trig(Check::DiskBelow {
+                    host: "nas".into(),
+                    pct: 85.0
+                }),
+                // nginx.service is already checked; a check-in's job only has to have run
+                trig(Check::JobRan {
+                    host: "nas".into(),
+                    unit: "backup.service".into()
+                }),
+            ]
+        );
+        // no fix succeeded: nothing is checked, triggers or not
+        let mut failed = restart;
+        failed.ok = false;
+        assert!(checks(&[failed], &triggers, &cfg).is_empty());
+        // a trigger check that did not hold says what it was
+        let c = trig(Check::UnitActive {
+            host: "nas".into(),
+            unit: "php-fpm.service".into(),
+        });
+        assert!(!holds(&c, &json!({"ActiveState": "failed"})));
+        assert!(holds(&c, &json!({"ActiveState": "active"})));
+        assert_eq!(
+            c.what(),
+            "php-fpm.service on nas, which triggered the incident,"
         );
     }
 

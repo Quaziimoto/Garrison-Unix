@@ -465,21 +465,30 @@ impl<M: Model + Send + Sync + 'static> Runner<M> {
 }
 
 /// After the investigation: when a fix succeeded, waits [`VERIFY_SECS`] and reads
-/// again what it changed, then settles the conclusion. The wait holds no model permit
+/// again what it changed and what triggered the incident, then settles the conclusion. The wait holds no model permit
 /// and no lock, and runs inside the job, so turning the caretaker off stops it too.
 /// Checks are reads: they run even if fixes were turned off meanwhile.
 async fn check_fixes(hub: &Hub, tools: &impl Toolbox, id: i64, c: Conclusion) -> Conclusion {
-    let actions = match hub.store().actions_for(id) {
-        Ok(a) => a,
-        Err(e) => {
+    let (actions, triggers) = {
+        let st = hub.store();
+        let actions = st.actions_for(id).unwrap_or_else(|e| {
             // when Garrix cannot tell a fix succeeded, it does not say fixed
             tracing::error!("caretaker: could not read the actions of incident {id}: {e}");
             Vec::new()
-        }
+        });
+        let triggers = match st.incident(id) {
+            Ok(Some(inc)) => inc.triggers,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::error!("caretaker: could not read incident {id}: {e}");
+                Vec::new()
+            }
+        };
+        (actions, triggers)
     };
     let any_fix_ok = actions.iter().any(|a| a.ok && is_fix_tool(&a.tool));
     let verified = if any_fix_ok {
-        let checks = checks(&actions, &hub.config());
+        let checks = checks(&actions, &triggers, &hub.config());
         hub.update(|s| s.caretaker.checking = true);
         tokio::time::sleep(Duration::from_secs(VERIFY_SECS)).await;
         let r = verify(tools, &checks).await;
@@ -488,7 +497,7 @@ async fn check_fixes(hub: &Hub, tools: &impl Toolbox, id: i64, c: Conclusion) ->
     } else {
         None
     };
-    settle(c, any_fix_ok, verified)
+    settle(c, &actions, verified)
 }
 
 /// The next health check; never, when they are off.
@@ -912,6 +921,8 @@ mod tests {
     struct FixCaller {
         restart_ok: bool,
         state: &'static str,
+        /// A unit that stays failed, whatever is restarted.
+        broken: Option<&'static str>,
         seen: Mutex<Vec<(&'static str, Instant)>>,
     }
 
@@ -920,6 +931,16 @@ mod tests {
             Arc::new(FixCaller {
                 restart_ok,
                 state,
+                broken: None,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+        /// Restarts work and units are active, except `unit`, which stays failed.
+        fn broken(unit: &'static str) -> Arc<FixCaller> {
+            Arc::new(FixCaller {
+                restart_ok: true,
+                state: "active",
+                broken: Some(unit),
                 seen: Mutex::new(Vec::new()),
             })
         }
@@ -950,6 +971,9 @@ mod tests {
                     Response::data(json!({"restarted": unit}))
                 }
                 Request::RestartUnit { .. } => Response::error("systemctl failed (exit 1)"),
+                Request::UnitStatus { unit } if Some(unit.as_str()) == self.broken => {
+                    Response::data(json!({"Id": unit, "ActiveState": "failed"}))
+                }
                 Request::UnitStatus { unit } => {
                     Response::data(json!({"Id": unit, "ActiveState": self.state}))
                 }
@@ -1095,6 +1119,93 @@ mod tests {
             recap.contains("Checked: restart_unit on nas, unit_status on nas"),
             "{recap}"
         );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_fix_concluded_no_action_closes_fixed() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::new(true, "active");
+        let none = call(
+            "c2",
+            "conclude",
+            json!({"outcome": "no_action", "diagnosis": "nginx had stopped; restarted it"}),
+        );
+        let task = incident_with(&hub, vec![restart(), none], caller.clone()).await;
+        sleep(Duration::from_secs(verify::VERIFY_SECS)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::Fixed), "{inc:?}");
+        assert_eq!(caller.seen(), vec!["restart_unit", "unit_status"]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restarting_another_unit_while_the_trigger_stays_failed_is_needs_you() {
+        let hub = Hub::new(fixes_config(), false);
+        let caller = FixCaller::broken("php-fpm.service");
+        let model = FakeModel::scripted(vec![restart(), conclude_fixed()]);
+        let task = tokio::spawn(runner_with(&hub, model, caller.clone()).run());
+        sleep(Duration::from_secs(SETTLE_SECS + 1)).await;
+        hub.record_error(&crate::errors::ErrorEvent {
+            host: "nas".into(),
+            source: "php-fpm.service".into(),
+            level: crate::errors::Level::Error,
+            message: "child exited on signal 11 (SIGSEGV)".into(),
+            at: now_unix(),
+        });
+        sleep(Duration::from_secs(65 + verify::VERIFY_SECS)).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(
+            inc.triggers,
+            vec!["error on nas from php-fpm.service: child exited on signal 11 (SIGSEGV)"]
+        );
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou), "{inc:?}");
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some(
+                "the fix did not hold: php-fpm.service on nas, which triggered the incident, did not hold: ActiveState is failed"
+            )
+        );
+        // the restarted unit was checked first, and held
+        assert_eq!(
+            caller.seen(),
+            vec!["restart_unit", "unit_status", "unit_status"]
+        );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_repeat_guard_closes_needs_you() {
+        let hub = Hub::new(fixes_config(), false);
+        let now = now_unix();
+        for ago in [7200, 3600, 600] {
+            hub.store()
+                .log_action(&crate::caretaker::records::NewAction {
+                    incident: None,
+                    at: now - ago,
+                    mode: ActionMode::Auto,
+                    tool: "restart_unit",
+                    host: Some("nas"),
+                    args: r#"{"host":"nas","unit":"nginx"}"#,
+                    ok: true,
+                    result: "{}",
+                })
+                .unwrap();
+        }
+        let caller = FixCaller::new(true, "active");
+        let task = incident_with(&hub, vec![restart(), conclude_fixed()], caller.clone()).await;
+        let inc = &incidents(&hub)[0];
+        assert_eq!(inc.state, IncidentState::Closed);
+        assert_eq!(inc.outcome, Some(Outcome::NeedsYou), "{inc:?}");
+        assert_eq!(
+            inc.diagnosis.as_deref(),
+            Some(
+                "restart_unit nginx.service on nas: already fixed 3 times in 24 h; this needs the owner"
+            )
+        );
+        assert!(caller.seen().is_empty(), "nothing was sent");
         task.abort();
     }
 
