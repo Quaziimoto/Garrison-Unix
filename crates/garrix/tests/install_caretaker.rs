@@ -196,8 +196,10 @@ impl Install {
     }
 
     pub fn run(&self) -> Run {
-        let mut c = Command::new("sh");
-        c.arg(repo().join("install.sh"))
+        // a hung installer fails the test instead of hanging the suite
+        let mut c = Command::new("timeout");
+        c.args(["300", "sh"])
+            .arg(repo().join("install.sh"))
             .args(&self.args)
             .arg("--root")
             .arg(&self.root);
@@ -687,4 +689,137 @@ fn uninstall_removes_the_caretaker() {
     let r = i.run();
     assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
     assert!(!i.path(KEY).exists());
+}
+
+// --- /etc/garrix and /var/lib/garrix belong to the garrix user: root never follows a link
+// planted there.
+
+const ENV: &str = "etc/garrix/env";
+
+/// A link planted at /etc/garrix/env: the old installer chmodded and chowned its target.
+#[test]
+fn planted_env_link_is_refused() {
+    let i = Install::new("env-link").args(&[]);
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    let victim = i.path("victim");
+    std::fs::write(&victim, "victim\n").unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::remove_file(i.path(ENV)).unwrap();
+    std::os::unix::fs::symlink(&victim, i.path(ENV)).unwrap();
+
+    let r = i.run();
+    assert!(!r.ok, "{}", r.stdout);
+    assert!(r.stderr.contains("/etc/garrix/env"), "{}", r.stderr);
+    assert!(r.stderr.contains("isn't a plain file"), "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n");
+    assert_eq!(mode(&victim), 0o644);
+    // put back where it was, for the owner to look at
+    assert!(
+        std::fs::symlink_metadata(i.path(ENV))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_no_env_dir(&i.path("etc"));
+}
+
+/// A plain env file with loose permissions is still put right, and kept.
+#[test]
+fn loose_env_mode_is_fixed() {
+    let i = Install::new("env-mode").args(&[]);
+    assert!(i.run().ok);
+    let before = std::fs::read_to_string(i.path(ENV)).unwrap();
+    std::fs::set_permissions(i.path(ENV), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(mode(&i.path(ENV)), 0o600);
+    assert_eq!(std::fs::read_to_string(i.path(ENV)).unwrap(), before);
+    assert_no_env_dir(&i.path("etc"));
+}
+
+fn assert_no_env_dir(etc: &Path) {
+    let left: Vec<_> = std::fs::read_dir(etc)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".garrix-env"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Outside staging: the starter config is written by the garrix user (a dangling link at
+/// garrix.toml can't send root's write anywhere), chown never follows links, and root
+/// fixes the env file only after moving it into a directory of its own.
+#[test]
+fn setup_config_writes_as_garrix_and_never_through_links() {
+    let t = std::env::temp_dir().join(format!("garrix-install-cfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&t);
+    let bin = t.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = t.join("log");
+    let fake = |name: &str, body: &str| {
+        let f = bin.join(name);
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let l = log.display();
+    fake(
+        "runuser",
+        &format!(
+            "echo \"runuser $*\" >> {l}\n[ \"$1 $2 $3\" = '-u garrix --' ] || exit 9\nshift 3\nexec \"$@\""
+        ),
+    );
+    fake("chown", &format!("echo \"chown $*\" >> {l}"));
+    let etc = t.join("etc").join("garrix");
+    let state = t.join("state");
+    std::fs::create_dir_all(&etc).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink(t.join("elsewhere.toml"), etc.join("garrix.toml")).unwrap();
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let script = format!(
+        "ROOT=; ETC={etc}; STATE={state}; BIN={exe}; setup_config",
+        etc = etc.display(),
+        state = state.display(),
+        exe = env!("CARGO_BIN_EXE_garrix"),
+    );
+    sourced(&[("PATH", &path)], &script);
+
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        log.contains(&format!(
+            "runuser -u garrix -- {} init --starter",
+            env!("CARGO_BIN_EXE_garrix")
+        )),
+        "{log}"
+    );
+    for line in log.lines().filter(|l| l.starts_with("chown")) {
+        assert!(line.starts_with("chown -h"), "{log}");
+        assert!(!line.contains(&format!("{}/env", etc.display())), "{log}");
+    }
+    let env = etc.join("env");
+    assert!(
+        std::fs::read_to_string(&env)
+            .unwrap()
+            .contains("GARRIX_TOKEN=")
+    );
+    assert_eq!(mode(&env), 0o600);
+    assert_no_env_dir(etc.parent().unwrap());
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+/// The garrix user can swap the caretaker's .pub for a FIFO: the installer must not hang
+/// reading or writing it.
+#[test]
+fn fifo_public_key_does_not_hang() {
+    let i = Install::new("fifo-pub");
+    assert!(i.run().ok);
+    let pubkey = i.path(&format!("{KEY}.pub"));
+    std::fs::remove_file(&pubkey).unwrap();
+    let st = Command::new("mkfifo").arg(&pubkey).status().unwrap();
+    assert!(st.success());
+    let r = i.run();
+    assert!(r.ok, "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("isn't a plain file"), "{}", r.stderr);
+    assert!(!r.stdout.contains("--outpost"), "{}", r.stdout);
 }

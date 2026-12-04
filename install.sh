@@ -91,6 +91,14 @@ arch() {
 WORK=""; TMP_FILES=""
 cleanup() {
   [ -n "$WORK" ] && rm -rf "$WORK"
+  # never throw Garrix's secrets away: if a run stopped while they were held, say where
+  if [ -n "$ENV_DIR" ]; then
+    if [ -e "$ENV_DIR/env" ] || [ -L "$ENV_DIR/env" ]; then
+      warn "Garrix's env file is in $ENV_DIR/env; move it back to $ROOT$ETC/env"
+    else
+      rmdir "$ENV_DIR" 2>/dev/null || true
+    fi
+  fi
   # half-written outpost files (a dot in the name: sudo never reads them, but don't leave them)
   for f in $TMP_FILES; do rm -f "$f"; done
   return 0
@@ -177,7 +185,12 @@ setup_user() {
   if getent group systemd-journal >/dev/null 2>&1; then sys usermod -aG systemd-journal garrix; fi
 }
 
+# /etc/garrix and /var/lib/garrix belong to the garrix user, who could plant a link there
+# for root to follow. So root never writes, chmods or chowns a path in them directly:
+# Garrix's own files are written as garrix, chown -h never follows a link, and the env
+# file (root's, mode 600) is fixed only after a rename moves it into a root-only directory.
 setup_config() {
+  sys chown -hR garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
   cfg="$ROOT$ETC/garrix.toml"
   if [ -f "$cfg" ]; then
     say "Keeping your settings in $ETC/garrix.toml"
@@ -185,14 +198,32 @@ setup_config() {
     listen="0.0.0.0:8080"; [ "$LOCAL" -eq 1 ] && listen="127.0.0.1:8080"
     set -- init --starter --listen "$listen" -c "$cfg"
     [ "$JOURNALS" -eq 1 ] && set -- "$@" --receive-journals
-    "$ROOT$BIN" "$@" >/dev/null
+    as_garrix "$ROOT$BIN" "$@" >/dev/null
     say "Wrote a starter config: this machine, the example teams and news"
   fi
+  setup_env
+}
+
+# a plain file, not a link (a FIFO or a device would hang or worse)
+plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+
+ENV_DIR=""
+setup_env() {
   env="$ROOT$ETC/env"
-  if [ ! -f "$env" ]; then
+  # in /etc (root's, and the same filesystem, so mv is a rename)
+  ENV_DIR=$(mktemp -d "$(dirname "$ROOT$ETC")/.garrix-env.XXXXXX")
+  held="$ENV_DIR/env"
+  if there "$env"; then
+    mv "$env" "$held"
+    if ! plain_file "$held" || [ "$(stat -c %h "$held")" != 1 ]; then
+      mv "$held" "$env"
+      die "$ETC/env isn't a plain file (a link, or linked from elsewhere); Garrix's secrets must be a plain file there. Look at it, remove it (a new token is made) or put the real file back, and run again."
+    fi
+  else
     token=$(head -c 24 /dev/urandom | base64 | tr -d '+/=\n')
     umask 077
-    cat > "$env" <<EOF
+    cat > "$held" <<EOF
 # Secrets for Garrix (read by systemd; keep this file mode 600).
 # Needed to save settings, report errors and acknowledge them from other machines:
 GARRIX_TOKEN=$token
@@ -204,9 +235,10 @@ EOF
     umask 022
     NEW_TOKEN="$token"
   fi
-  chmod 600 "$env"
-  sys chown -R garrix:garrix "$ROOT$ETC" "$ROOT$STATE"
-  sys chown root:root "$env"
+  chmod 600 "$held"
+  sys chown -h root:root "$held"
+  mv "$held" "$env"
+  rmdir "$ENV_DIR"; ENV_DIR=""
 }
 
 # STARTED: this run already started Garrix (staging can't ask systemctl)
@@ -291,7 +323,11 @@ summary() {
     echo
     echo "   Caretaker: on (fixes $CARETAKER_FIXES; see \"Caretaker fixes\" in the README)"
     echo "   Ask it:    garrix ask \"is anything wrong?\""
-    pub=$(cat "$ROOT$CARETAKER_KEY.pub" 2>/dev/null || true)
+    pub=""
+    # the garrix user owns the file: a FIFO there must not hang the installer
+    if plain_file "$ROOT$CARETAKER_KEY.pub"; then
+      pub=$(timeout 5 head -c 4096 "$ROOT$CARETAKER_KEY.pub" 2>/dev/null || true)
+    fi
     # pasted into a shell inside double quotes: only a plain key and a plain comment
     if [ "$(printf '%s\n' "$pub" | wc -l)" -eq 1 ] \
       && printf '%s\n' "$pub" | LC_ALL=C grep -Eqx 'ssh-ed25519 [A-Za-z0-9+/=]+( [A-Za-z0-9._@-]+)?'; then
@@ -519,9 +555,14 @@ install_model() {
 # The key the caretaker reaches outposts with. Outposts trust it: never replace it.
 setup_caretaker_key() {
   key="$ROOT$CARETAKER_KEY"
+  if there "$key" && ! plain_file "$key"; then
+    die "$CARETAKER_KEY isn't a plain file; look at it, remove it (outposts then need the new key) and run again"
+  fi
   if [ -f "$key" ]; then
     say "Keeping the caretaker key $CARETAKER_KEY"
-    if [ ! -f "$key.pub" ]; then
+    if there "$key.pub" && ! plain_file "$key.pub"; then
+      warn "$CARETAKER_KEY.pub isn't a plain file; left alone"
+    elif [ ! -f "$key.pub" ]; then
       # the redirect too: written by garrix, not by root
       as_garrix sh -c 'umask 022 && ssh-keygen -y -f "$1" > "$1.pub"' sh "$key" \
         || die "can't read the caretaker key $CARETAKER_KEY"
@@ -530,7 +571,7 @@ setup_caretaker_key() {
   fi
   command -v ssh-keygen >/dev/null 2>&1 || die "making the caretaker key needs ssh-keygen (apt-get install openssh-client)"
   mkdir -p "$(dirname "$key")"
-  as_garrix ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null || die "ssh-keygen failed"
+  as_garrix ssh-keygen -q -t ed25519 -N '' -C garrix-caretaker -f "$key" >/dev/null </dev/null || die "ssh-keygen failed"
   as_garrix chmod 600 "$key"
   as_garrix chmod 644 "$key.pub"
   say "Made the caretaker key $CARETAKER_KEY"
